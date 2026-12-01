@@ -1,5 +1,81 @@
 # p5
 
-A Linux terminal workbench for Perforce, written in Go. Review workspace changes, inspect history, organize pending changelists and submit from one keyboard-driven interface.
+A keyboard-driven Linux terminal app for Perforce, written in Go. Inspect a working diff, move the file into a pending changelist, review the other files in that change, and submit it from one session.
 
-The project draws on the workflows in p4-belle. Live mode uses the configured p4 CLI. Demo mode runs locally with sample data.
+## Run locally
+
+From this checkout, with Go 1.23.12 or newer installed:
+
+```sh
+go build -o p5 .
+./p5 --demo
+```
+
+Demo mode has two sample workspaces. Edits, moves and submissions update the in-memory session. Restart the demo to reset it.
+
+For live work, put the Perforce `p4` client on your PATH and configure your usual server, user, workspace and login. From your workspace, run the built binary or install it with `go install .` and run `p5`. The dashboard shows the active client in its header.
+
+## Review and submit a change
+
+1. Open **Local** with `2` to see changes that Perforce can reconcile. Press Enter to preview a file. Press `o` and confirm to open it.
+2. Open **Opened** with `1`. Press Space to mark files, then `c` to create a changelist with those files, or `m` to pick an existing destination. With no marks, the action uses the highlighted file. Marks survive filtering and clear on refresh or a view change.
+3. Open **Pending** with `3`. Press `e` to replace a numbered changelist's description. Press Enter on a changelist to review its files. Enter on a file opens its diff. Use `b` for side-by-side layout, `w` for whitespace handling and Esc to go back.
+4. From the changelist's file list, press `s` to submit the entire change. The confirmation shows its file count, including files outside the current filter. For the default changelist, p5 also prompts for a description.
+5. Open **History** with `4` and press Enter on the submission to see its description, affected files and available diffs.
+
+**Workspaces** (`5`) lists clients owned by the configured user. Enter selects a client for the current p5 session. Each subsequent live request uses that client. Your shell keeps its existing P4CLIENT setting.
+
+## Navigation
+
+| Key | Action |
+| --- | --- |
+| Tab / Shift+Tab, 1–5 | Switch views |
+| ↑ / ↓, k / j | Move the cursor or scroll detail |
+| PgUp / PgDn, Ctrl+B / Ctrl+F | Move one page |
+| / | Filter the current list. Enter keeps the filter, Esc clears it |
+| Space / a | Mark one file or toggle all visible files |
+| l | Read the highlighted file's revision history |
+| x | Revert marked or highlighted opened files after typing `revert` |
+| r | Reload the current view |
+| ? | Open keyboard help |
+| Esc / q | Go back or quit |
+
+## Command entry points
+
+```sh
+p5                       # opened files in the active workspace
+p5 local                 # preview unopened changes across the workspace
+p5 change                # pending changelists
+p5 submit -c 12345        # open that changelist for review
+p5 changes -m 50         # latest 50 submitted changes in the client view
+p5 ws --plain            # print workspace rows for a script
+```
+
+The dashboard commands support `--demo` (also `--dummy-data`) and `--plain` (also `--no-tui`). Piped output automatically uses plain mode. Each tab-separated row contains the kind, label, group and note displayed by the view. Working-file labels are workspace-relative when Perforce returns a mapped client path.
+
+The following direct commands invoke the live p4 CLI and stream its output. They accept native file specifications and options. Delete and revert ask for confirmation unless passed `-y`.
+
+```sh
+p5 add docs/guide.md
+p5 edit -c 12345 src/main.go
+p5 diff src/main.go
+p5 filelog src/main.go
+p5 delete obsolete.txt
+p5 revert -a src/main.go
+p5 sync -n               # preview a recursive sync from this directory
+```
+
+## Development
+
+```sh
+go test -race ./...
+go vet ./...
+```
+
+With `p4` and `p4d` on PATH, run the live integration test:
+
+```sh
+P5_INTEGRATION=1 go test -count=1 -run TestPerforceWorkflow -v
+```
+
+The test creates a temporary server database and workspace, connects over a local pipe and exercises reconcile, move, edit, submit, history and revert. The design draws on [p4-belle](https://github.com/DemonGiggle/p4-belle).
