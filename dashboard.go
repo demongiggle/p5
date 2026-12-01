@@ -18,20 +18,27 @@ var red = lipgloss.NewStyle().Foreground(lipgloss.Color("210"))
 var highlight = lipgloss.NewStyle().Reverse(true)
 
 type result struct {
-	rows            []entry
-	body, notice    string
-	detail, refresh bool
-	err             error
+	rows                       []entry
+	workspace                  string
+	body, notice               string
+	detail, refresh, submitted bool
+	err                        error
 }
 type model struct {
 	ctx                                            context.Context
 	b                                              backend
 	q                                              query
+	workspace                                      string
 	sample                                         bool
 	width, height, pos, offset                     int
 	rows                                           []entry
 	filter, mode, notice, body, title, description string
 	focus                                          entry
+	rendered                                       []string
+	failed                                         bool
+	choices                                        []entry
+	choice                                         int
+	side                                           bool
 	busy, ignore                                   bool
 	input                                          textinput.Model
 	marks                                          map[string]bool
@@ -45,10 +52,14 @@ func dashboard(ctx context.Context, b backend, q query, sample bool) error {
 func (m *model) Init() tea.Cmd { return m.load() }
 func (m *model) load() tea.Cmd {
 	m.busy = true
+	m.failed = false
 	m.marks = map[string]bool{}
 	m.rows = nil
 	q := m.q
-	return func() tea.Msg { rows, e := m.b.List(m.ctx, q); return result{rows: rows, err: e} }
+	return func() tea.Msg {
+		rows, e := m.b.List(m.ctx, q)
+		return result{rows: rows, workspace: m.b.Workspace(), err: e}
+	}
 }
 func (m *model) inspect(f entry) tea.Cmd {
 	m.busy = true
@@ -106,10 +117,13 @@ func (m *model) step(key string) int {
 	return 0
 }
 func (m *model) room() int { return max(1, m.height-8) }
-func (m *model) detailLines() []string {
+func (m *model) formatDetail() []string {
 	text := strings.ReplaceAll(safe(m.body), "\t", "    ")
 	if text == "" {
 		text = "No differences."
+	}
+	if m.side && m.mode == "detail" {
+		return splitDiff(text, max(1, m.width-3))
 	}
 	return strings.Split(ansi.Hardwrap(strings.TrimRight(text, "\n"), max(1, m.width-4), true), "\n")
 }
@@ -117,11 +131,28 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = v.Width, v.Height
+		if m.mode == "detail" || m.mode == "filelog" {
+			m.rendered = m.formatDetail()
+		}
+		return m, nil
+	case destinations:
+		m.busy = false
+		if v.err != nil {
+			m.notice = line(v.err.Error())
+			return m, nil
+		}
+		m.choices = v.rows
+		m.choice = 0
+		m.mode = "picker"
 		return m, nil
 	case result:
 		m.busy = false
 		if v.err != nil {
 			m.notice = line(v.err.Error())
+			m.failed = !v.detail && !v.refresh
+			if v.refresh {
+				return m, m.load()
+			}
 			if v.detail {
 				m.mode = ""
 			}
@@ -129,12 +160,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if v.detail {
 			m.body = v.body
+			m.rendered = m.formatDetail()
 			return m, nil
 		}
 		if v.refresh {
+			if v.submitted {
+				m.q.Page = pending
+				m.q.Change = ""
+				m.pos = 0
+				m.filter = ""
+			}
 			m.notice = line(v.notice)
 			return m, m.load()
 		}
+		m.workspace = v.workspace
 		m.rows = v.rows
 		m.pos = min(m.pos, max(0, len(m.visible())-1))
 		return m, nil
@@ -150,17 +189,37 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		switch m.mode {
-		case "detail", "help":
+		case "picker":
+			switch key {
+			case "esc", "q":
+				m.mode = ""
+			case "enter":
+				if len(m.choices) > 0 {
+					return m, m.apply(action{Verb: "move", Value: m.choices[m.choice].ID, Files: m.targets()})
+				}
+			default:
+				m.choice = max(0, min(len(m.choices)-1, m.choice+m.step(key)))
+			}
+			return m, nil
+		case "detail", "filelog", "help":
 			if key == "esc" || key == "q" || key == "?" && m.mode == "help" {
 				m.mode = ""
 				return m, nil
 			}
-			if m.mode == "detail" {
-				if key == "w" {
+			if m.mode != "help" {
+				if key == "b" && m.mode == "detail" {
+					m.side = !m.side
+					m.rendered = m.formatDetail()
+					m.offset = 0
+					return m, nil
+				}
+				if key == "w" && m.mode == "detail" {
 					m.ignore = !m.ignore
 					return m, m.inspect(m.focus)
 				}
-				m.offset = max(0, min(max(0, len(m.detailLines())-m.room()), m.offset+m.step(key)))
+				m.offset = max(0, min(max(0, len(m.rendered)-m.room()), m.offset+m.step(key)))
+			} else {
+				m.offset = max(0, min(max(0, len(helpLines)-m.room()), m.offset+m.step(key)))
 			}
 			return m, nil
 		case "filter":
@@ -214,6 +273,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.ask("filter", m.filter)
 		case "?":
 			m.mode = "help"
+			m.offset = 0
 		case "r":
 			m.notice = ""
 			return m, m.load()
@@ -234,12 +294,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.actionKey(key, f)
 		}
 	}
+	if m.input.Focused() && m.mode != "" && !m.busy && (m.mode == "filter" || m.question() != "") {
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		if m.mode == "filter" {
+			m.filter = m.input.Value()
+			m.pos = 0
+		}
+		return m, cmd
+	}
 	return m, nil
 }
 func (m *model) hints() string {
 	switch m.mode {
+	case "filelog":
+		return "↑↓ scroll  •  PgUp/PgDn page  •  Esc back"
+	case "picker":
+		return "↑↓ choose changelist  •  Enter move  •  Esc cancel"
 	case "detail":
-		return "↑↓ scroll  •  PgUp/PgDn page  •  w whitespace  •  Esc back"
+		return "↑↓ scroll  •  PgUp/PgDn page  •  w whitespace  •  b layout  •  Esc back"
 	case "help":
 		return "Esc back"
 	case "filter":
@@ -254,7 +327,7 @@ func (m *model) hints() string {
 	case local:
 		return "Enter preview  •  Space mark  •  o reconcile  •  ? keys"
 	case pending:
-		return "Enter review  •  c new  •  ? keys"
+		return "Enter review  •  c new  •  e description  •  ? keys"
 	case history:
 		return "Enter inspect  •  / filter  •  ? keys"
 	default:
@@ -268,7 +341,7 @@ func (m *model) View() string {
 	if m.sample {
 		mode = "DEMO"
 	}
-	lines := []string{clip(accent.Render("p5") + "  /  Perforce     " + muted.Render(mode))}
+	lines := []string{clip(accent.Render("p5") + "  /  Perforce     " + muted.Render(line(m.workspace)+"  "+mode))}
 	var tabs []string
 	for i, name := range sections {
 		label := fmt.Sprintf("%d %s", i+1, name)
@@ -294,15 +367,30 @@ func (m *model) View() string {
 	switch {
 	case m.busy:
 		content = []string{"Working…"}
+	case m.mode == "picker":
+		head = fmt.Sprintf("Move %d file(s) to changelist", len(m.targets()))
+		start := max(0, m.choice-m.room()+1)
+		for i := start; i < min(len(m.choices), start+m.room()); i++ {
+			s := clip(m.choices[i].ID + "    " + line(m.choices[i].Label))
+			if i == m.choice {
+				s = highlight.Render(s)
+			}
+			content = append(content, s)
+		}
+	case m.failed && m.mode == "":
+		head = "Could not load " + sections[m.q.Page]
+		content = strings.Split(ansi.Hardwrap(m.notice, width, true), "\n")
+		content = content[:min(m.room(), len(content))]
 	case m.mode == "help":
 		head = "Keyboard shortcuts"
-		content = strings.Split("Tab / Shift+Tab   Next / previous view\n1–5               Jump to a view\nj/k or arrows     Move or scroll\nPgDn / PgUp       Move one page\n/                 Filter this list\nr                 Refresh\nSpace / a         Mark one / all visible files\nEnter             Inspect or open highlighted item\nc / m / x         New changelist / move / revert\no                 Open local changes in Perforce\ns                 Submit entire reviewed changelist\nw                 Toggle whitespace in a diff\nEsc / q           Back / quit", "\n")
-	case m.mode == "detail":
+		start := min(m.offset, max(0, len(helpLines)-m.room()))
+		content = helpLines[start:min(len(helpLines), start+m.room())]
+	case m.mode == "detail" || m.mode == "filelog":
 		head = line(m.title)
-		if m.ignore {
+		if m.ignore && m.mode == "detail" {
 			head += "   ·   ignoring whitespace"
 		}
-		all := m.detailLines()
+		all := m.rendered
 		start := min(m.offset, max(0, len(all)-m.room()))
 		for _, s := range all[start:min(len(all), start+m.room())] {
 			switch {
@@ -318,6 +406,25 @@ func (m *model) View() string {
 	case m.mode != "" && m.mode != "filter":
 		head = m.question()
 		content = []string{m.input.View()}
+		switch m.mode {
+		case "revert", "reconcile", "new", "submit":
+			ids := m.targets()
+			if m.mode == "submit" {
+				ids = nil
+				for _, f := range m.rows {
+					ids = append(ids, f.ID)
+				}
+			}
+			if m.q.Page == opened || m.q.Page == local {
+				limit := max(0, m.room()-2)
+				for _, id := range ids[:min(limit, len(ids))] {
+					content = append(content, "  "+line(id))
+				}
+				if len(ids) > limit {
+					content = append(content, fmt.Sprintf("  … and %d more", len(ids)-limit))
+				}
+			}
+		}
 	default:
 		start := max(0, m.pos-m.room()+1)
 		for i := start; i < min(len(rows), start+m.room()); i++ {
@@ -340,7 +447,15 @@ func (m *model) View() string {
 			content = append(content, s)
 		}
 		if len(rows) == 0 {
-			content = []string{"No items in this view."}
+			empty := "No items in this view."
+			if m.filter != "" {
+				empty = "No matches. Press Esc to clear the filter."
+			} else if m.q.Page == opened {
+				empty = "No opened files. Press 2 to check for local changes."
+			} else if m.q.Page == local {
+				empty = "No unopened changes to reconcile."
+			}
+			content = []string{empty}
 		}
 	}
 	lines = append(lines, "", clip(head))
@@ -353,8 +468,14 @@ func (m *model) View() string {
 	if m.mode == "filter" {
 		lines = append(lines, clip(m.input.View()))
 	} else {
-		lines = append(lines, clip(m.notice))
+		if m.failed && m.mode == "" {
+			lines = append(lines, "r retry   ·   5 workspaces   ·   q quit")
+		} else {
+			lines = append(lines, clip(m.notice))
+		}
 	}
 	lines = append(lines, clip(muted.Render(m.hints())))
 	return strings.Join(lines[:min(len(lines), max(1, m.height))], "\n")
 }
+
+var helpLines = strings.Split("Tab / Shift+Tab   Next / previous view\n1–5               Jump to a view\nj/k or arrows     Move or scroll\nPgDn / PgUp       Move one page\n/                 Filter this list\nr                 Refresh\nSpace / a         Mark one / all visible files\nEnter / l         Inspect item / file history\nc / m / x         New changelist / move / revert\no                 Open local changes in Perforce\ns                 Submit entire reviewed changelist\nb / w             Split layout / ignore whitespace\nEsc / q           Back / quit", "\n")

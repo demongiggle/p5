@@ -79,12 +79,20 @@ func (d *demo) Apply(_ context.Context, a action) (string, error) {
 			return "", fmt.Errorf("unknown client %s", a.Value)
 		}
 		d.current = a.Value
+	case "edit-description":
+		for i, f := range s.changes {
+			if f.ID == a.Value {
+				s.changes[i].Label = a.Description
+				return "Description updated", nil
+			}
+		}
+		return "", fmt.Errorf("unknown changelist %s", a.Value)
 	case "new", "move":
 		id := a.Value
 		if a.Verb == "new" {
 			id = strconv.Itoa(d.serial)
 			d.serial++
-			s.changes = append(s.changes, entry{id, a.Value, "CL " + id, "", "you"})
+			s.changes = append(s.changes, entry{id, a.Description, "CL " + id, "", "you"})
 		} else if id != "default" && !slices.ContainsFunc(s.changes, func(f entry) bool { return f.ID == id }) {
 			return "", fmt.Errorf("unknown pending change %s", id)
 		}
@@ -119,7 +127,7 @@ func (d *demo) Apply(_ context.Context, a action) (string, error) {
 		if id == "default" {
 			id = strconv.Itoa(d.serial)
 			d.serial++
-			title = a.Files[0]
+			title = a.Description
 		} else {
 			for _, f := range s.changes {
 				if f.ID == id {
@@ -136,4 +144,12 @@ func (d *demo) Apply(_ context.Context, a action) (string, error) {
 		return "", fmt.Errorf("unknown action %s", a.Verb)
 	}
 	return "Updated demo workspace", nil
+}
+
+func (d *demo) Workspace() string { return d.current }
+func (d *demo) Filelog(_ context.Context, f entry) (string, error) {
+	if f.Kind == "add" {
+		return "This file has no submitted revisions.", nil
+	}
+	return f.Label + "\n  #1  ·  Initial import", nil
 }

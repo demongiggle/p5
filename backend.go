@@ -35,40 +35,81 @@ type query struct {
 	Limit  int
 }
 type action struct {
-	Verb, Value string
-	Files       []string
+	Verb, Value, Description string
+	Files                    []string
 }
 type backend interface {
+	Workspace() string
+	Filelog(context.Context, entry) (string, error)
 	List(context.Context, query) ([]entry, error)
 	Detail(context.Context, section, entry, bool) (string, error)
 	Apply(context.Context, action) (string, error)
 }
-type live struct{ client string }
+type live struct{ client, active string }
 
+func (l *live) Workspace() string { return l.active }
+func (l *live) Filelog(ctx context.Context, f entry) (string, error) {
+	return l.preview(ctx, "filelog", "-l", "-m", "100", f.ID)
+}
+
+const previewLimit = 512 << 10
+
+// Keep draining p4 output after the preview fills so the subprocess can exit.
+type previewBuffer struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (b *previewBuffer) String() string { return b.buf.String() }
+func (b *previewBuffer) Write(p []byte) (int, error) {
+	n := min(previewLimit-b.buf.Len(), len(p))
+	if n < len(p) {
+		b.truncated = true
+	}
+	_, err := b.buf.Write(p[:n])
+	return len(p), err
+}
+func (l *live) preview(ctx context.Context, args ...string) (string, error) {
+	var out previewBuffer
+	err := l.execute(ctx, "", &out, args...)
+	body := out.String()
+	if out.truncated {
+		body += "\n… preview truncated at 512 KiB"
+	}
+	return body, err
+}
 func (l *live) run(ctx context.Context, input string, args ...string) (string, error) {
+	var out bytes.Buffer
+	err := l.execute(ctx, input, &out, args...)
+	return out.String(), err
+}
+func (l *live) execute(ctx context.Context, input string, out interface {
+	io.Writer
+	String() string
+}, args ...string) error {
 	if l.client != "" {
 		args = append([]string{"-c", l.client}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "p4", args...)
 	cmd.Stdin = strings.NewReader(input)
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
+	var stderr bytes.Buffer
+	cmd.Stdout = out
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return ctx.Err()
 		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(out.String())
 		}
 		if msg == "" {
-			return "", err
+			return err
 		}
-		return out.String(), errors.New(msg)
+		return errors.New(msg)
 	}
-	return out.String(), nil
+	return nil
 }
 
 type record map[string]any
@@ -126,6 +167,7 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 		return nil, e
 	}
 	client, user := info.str("clientName"), info.str("userName")
+	l.active = client
 	scope := "//" + client + "/..."
 	var args []string
 	switch q.Page {
@@ -207,7 +249,7 @@ func (l *live) Detail(ctx context.Context, page section, f entry, ignore bool) (
 		diff = "-duw"
 	}
 	if page == history {
-		return l.run(ctx, "", "describe", diff, f.ID)
+		return l.preview(ctx, "describe", diff, f.ID)
 	}
 	switch f.Kind {
 	case "add", "move/add", "delete", "move/delete":
@@ -216,29 +258,13 @@ func (l *live) Detail(ctx context.Context, page section, f entry, ignore bool) (
 		prefix := "+"
 		if strings.Contains(f.Kind, "delete") {
 			prefix = "-"
-			body, err = l.run(ctx, "", "print", "-q", f.ID+"#have")
+			body, err = l.preview(ctx, "print", "-q", f.ID+"#have")
 		} else {
-			var m record
-			m, err = l.one(ctx, "where", f.ID)
-			if err == nil {
-				path := m.str("path")
-				var st os.FileInfo
-				st, err = os.Lstat(path)
-				if err == nil {
-					switch {
-					case st.Mode()&os.ModeSymlink != 0:
-						body, err = os.Readlink(path)
-					case !st.Mode().IsRegular():
-						return "", errors.New("Preview requires a regular file")
-					case st.Size() > 2<<20:
-						return "File exceeds the 2 MiB preview limit.", nil
-					default:
-						var b []byte
-						b, err = os.ReadFile(path)
-						body = string(b)
-					}
-				}
+			mapping, e := l.one(ctx, "where", f.ID)
+			if e != nil {
+				return "", e
 			}
+			body, err = localPreview(mapping.str("path"))
 		}
 		if err != nil {
 			return "", err
@@ -251,7 +277,7 @@ func (l *live) Detail(ctx context.Context, page section, f entry, ignore bool) (
 		}
 		return prefix + strings.ReplaceAll(strings.TrimSuffix(body, "\n"), "\n", "\n"+prefix), nil
 	default:
-		return l.run(ctx, "", "diff", "-f", diff, f.ID)
+		return l.preview(ctx, "diff", "-f", diff, f.ID)
 	}
 }
 func (l *live) Apply(ctx context.Context, a action) (string, error) {
@@ -260,7 +286,7 @@ func (l *live) Apply(ctx context.Context, a action) (string, error) {
 		l.client = a.Value
 		return "Active for this session: " + a.Value, nil
 	case "new":
-		desc := strings.ReplaceAll(strings.TrimSpace(a.Value), "\n", "\n\t")
+		desc := strings.ReplaceAll(strings.TrimSpace(a.Description), "\n", "\n\t")
 		if desc == "" {
 			return "", errors.New("description required")
 		}
@@ -276,20 +302,60 @@ func (l *live) Apply(ctx context.Context, a action) (string, error) {
 		if _, e := strconv.Atoi(fields[1]); e != nil {
 			return "", fmt.Errorf("unexpected change response: %s", out)
 		}
-		_, e = l.Apply(ctx, action{"move", fields[1], a.Files})
+		_, e = l.Apply(ctx, action{Verb: "move", Value: fields[1], Files: a.Files})
 		if e != nil {
 			return "", fmt.Errorf("%s; moving files: %w", strings.TrimSpace(out), e)
 		}
 		return out, nil
+	case "edit-description":
+		spec, err := l.run(ctx, "", "change", "-o", a.Value)
+		if err != nil {
+			return "", err
+		}
+		lines := strings.Split(spec, "\n")
+		for i, v := range lines {
+			if v == "Description:" {
+				end := i + 1
+				for end < len(lines) && (strings.HasPrefix(lines[end], "\t") || strings.HasPrefix(lines[end], " ")) {
+					end++
+				}
+				lines[i] = "Description:\n\t" + strings.ReplaceAll(a.Description, "\n", "\n\t")
+				return l.run(ctx, strings.Join(append(lines[:i+1], lines[end:]...), "\n"), "change", "-i")
+			}
+		}
+		return "", errors.New("change form has no Description field")
 	case "move":
 		return l.run(ctx, "", append([]string{"reopen", "-c", a.Value}, a.Files...)...)
 	case "submit":
 		if a.Value == "default" {
-			return l.run(ctx, "", "submit", "-d", a.Files[0])
+			return l.run(ctx, "", "submit", "-d", a.Description)
 		}
 		return l.run(ctx, "", "submit", "-c", a.Value)
 	case "reconcile", "revert":
 		return l.run(ctx, "", append([]string{a.Verb}, a.Files...)...)
 	}
 	return "", fmt.Errorf("unknown action %q", a.Verb)
+}
+
+func localPreview(path string) (string, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return os.Readlink(path)
+	}
+	if !st.Mode().IsRegular() {
+		return "", errors.New("preview requires a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	contents, err := io.ReadAll(io.LimitReader(f, previewLimit+1))
+	if len(contents) > previewLimit {
+		return string(contents[:previewLimit]) + "\n… preview truncated at 512 KiB", err
+	}
+	return string(contents), err
 }

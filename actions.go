@@ -54,10 +54,23 @@ func (m *model) actionKey(key string, f entry) tea.Cmd {
 		if m.q.Page == opened || m.q.Page == pending {
 			return m.ask("new", "")
 		}
+	case "l":
+		if files && f.ID != "" {
+			m.mode = "filelog"
+			m.busy = true
+			m.title = "File history / " + f.Label
+			m.offset = 0
+			return func() tea.Msg { body, err := m.b.Filelog(m.ctx, f); return result{detail: true, body: body, err: err} }
+		}
+	case "e":
+		if m.q.Page == pending && f.ID != "" && f.ID != "default" {
+			return m.ask("edit-description", line(f.Label))
+		}
 	case "m", "x":
 		if m.q.Page == opened && len(m.targets()) > 0 {
 			if key == "m" {
-				return m.ask("move", "")
+				m.busy = true
+				return func() tea.Msg { rows, e := m.b.List(m.ctx, query{Page: pending}); return destinations{rows, e} }
 			}
 			return m.ask("revert", "")
 		}
@@ -83,8 +96,8 @@ func (m *model) question() string {
 			return "Description for new empty changelist"
 		}
 		return fmt.Sprintf("New changelist for %d file(s) · enter description", n)
-	case "move":
-		return fmt.Sprintf("Move %d file(s) · enter pending CL number or default", n)
+	case "edit-description":
+		return "Replace description for CL " + m.focus.ID
 	case "reconcile":
 		return fmt.Sprintf("Open %d local change(s) in default? Type yes", n)
 	case "revert":
@@ -112,7 +125,9 @@ func (m *model) promptKey(key tea.KeyMsg) tea.Cmd {
 	value := strings.TrimSpace(m.input.Value())
 	a := action{Verb: m.mode, Value: value, Files: m.targets()}
 	switch m.mode {
-	case "new", "description":
+	case "new", "description", "edit-description":
+		a.Description = value
+		a.Value = m.focus.ID
 		if value == "" {
 			m.notice = "Enter a description"
 			return nil
@@ -123,11 +138,6 @@ func (m *model) promptKey(key tea.KeyMsg) tea.Cmd {
 		}
 		if m.q.Page == pending {
 			a.Files = nil
-		}
-	case "move":
-		if !validChange(value) {
-			m.notice = "Enter default or a positive changelist number"
-			return nil
 		}
 	case "reconcile", "switch", "revert", "submit":
 		want := "yes"
@@ -143,12 +153,24 @@ func (m *model) promptKey(key tea.KeyMsg) tea.Cmd {
 			a.Value = m.focus.ID
 		case "submit":
 			a.Value = m.q.Change
-			a.Files = []string{m.description}
+			a.Description = m.description
 			m.description = ""
 		}
 	}
+	return m.apply(a)
+}
+
+func (m *model) apply(a action) tea.Cmd {
 	m.busy = true
 	m.mode = ""
 	m.notice = ""
-	return func() tea.Msg { out, e := m.b.Apply(m.ctx, a); return result{refresh: true, notice: out, err: e} }
+	return func() tea.Msg {
+		out, e := m.b.Apply(m.ctx, a)
+		return result{refresh: true, submitted: a.Verb == "submit" && e == nil, notice: out, err: e}
+	}
+}
+
+type destinations struct {
+	rows []entry
+	err  error
 }
