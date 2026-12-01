@@ -9,6 +9,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.8.0
 	github.com/charmbracelet/x/term v0.2.1
 	github.com/muesli/termenv v0.15.2
+	golang.org/x/mod v0.23.0
 )
 
 require (

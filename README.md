@@ -17,6 +17,10 @@ Demo mode has two sample workspaces. Edits, moves and submissions update the in-
 
 For live work, put the Perforce `p4` client on your PATH and configure your usual server, user, workspace and login. From your workspace, run the built binary or install it with `go install .` and run `p5`. The dashboard shows the active client in its header.
 
+## Update p5
+
+Run `p5 update` to install the latest stable GitHub release for Linux amd64 or arm64. Use `./p5 update` for a binary in the current directory. The command replaces the executable you invoked, so its containing directory must be writable. It preserves symlinks and skips the download when the installed version is already current or newer. A `dev` build can update directly to a release. Run `p5 --version` to see the installed version.
+
 ## Review and submit a change
 
 1. Open **Local** with `2` to see changes that Perforce can reconcile. Press Enter to preview a file. Press `o` and confirm to open it.
@@ -70,6 +74,8 @@ p5 sync -n               # preview a recursive sync from this directory
 ```
 
 ## Development
+
+To prepare a release, check out its version tag and run `make release`. Attach both `dist/p5_linux_amd64` and `dist/p5_linux_arm64` to the GitHub release as raw binaries. The build embeds the checked-out tag. To specify it explicitly, use a command such as `make release VERSION=v1.2.3` and publish under the same tag.
 
 ```sh
 go test -race ./...

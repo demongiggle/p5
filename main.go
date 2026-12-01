@@ -33,6 +33,8 @@ const usage = `p5  ·  Perforce workbench
   p5 filelog FILE                   Print revision history
   p5 add|edit|delete|revert FILE... Open or revert specific files
   p5 sync [-n] [path...]            Sync files, or preview with -n
+  p5 update                         Install the latest stable p5 release
+  p5 --version                      Print the installed version
 
 With no command, open the workspace dashboard. Tab switches views and ? shows
 the active keys. Use --demo (or --dummy-data) for an isolated sample session.
@@ -113,6 +115,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	switch cmd {
+	case "--version":
+		if len(args) != 0 {
+			return errors.New("p5 --version takes no arguments")
+		}
+		fmt.Fprintln(out, "p5", installedVersion())
+		return nil
+	case "update":
+		if len(args) != 0 {
+			return errors.New("usage: p5 update")
+		}
+		if sample {
+			return errors.New("run p5 update outside demo mode to update the executable")
+		}
+		return selfUpdate(ctx, out)
 	case "status", "opened":
 		q.Page = opened
 	case "local":
