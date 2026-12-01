@@ -11,6 +11,8 @@ go build -o p5 .
 ./p5 --demo
 ```
 
+The dashboard uses green for additions, amber for edits, and red for deletions. If your shell sets `NO_COLOR`, run `./p5 --demo --color` to enable the palette for that session.
+
 Demo mode has two sample workspaces. Edits, moves and submissions update the in-memory session. Restart the demo to reset it.
 
 For live work, put the Perforce `p4` client on your PATH and configure your usual server, user, workspace and login. From your workspace, run the built binary or install it with `go install .` and run `p5`. The dashboard shows the active client in its header.

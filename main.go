@@ -15,12 +15,14 @@ import (
 	"syscall"
 	"unicode"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/term"
+	"github.com/muesli/termenv"
 )
 
 const usage = `p5  ·  Perforce workbench
 
-  p5 [--demo] [--plain] [status | local | change | submit | changes | ws]
+  p5 [--demo] [--color] [--plain] [status | local | change | submit | changes | ws]
   p5 change CL                      Review the files in a pending changelist
   p5 submit -c CL                   Open the submission review for CL
   p5 changes -m LIMIT               Browse recent submitted changes
@@ -31,6 +33,7 @@ const usage = `p5  ·  Perforce workbench
 
 With no command, open the workspace dashboard. Tab switches views and ? shows
 the active keys. Use --demo (or --dummy-data) for an isolated sample session.
+--color enables dashboard colors even when NO_COLOR is set.
 --plain (or --no-tui) prints the initial list. Piped output also uses plain mode.
 Direct file commands use the live p4 CLI and accept its native options.
 Delete and revert ask for confirmation. Pass -y to run them unattended.
@@ -78,11 +81,13 @@ func direct(ctx context.Context, cmd string, args []string) error {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	var sample, plain bool
+	var sample, plain, forceColor bool
 	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool {
 		switch s {
 		case "--demo", "--dummy-data":
 			sample = true
+		case "--color":
+			forceColor = true
 		case "--plain", "--no-tui":
 			plain = true
 		default:
@@ -152,6 +157,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", line(f.Kind), line(f.Label), line(f.Group), line(f.Note))
 		}
 		return nil
+	}
+	if forceColor {
+		profile := termenv.ColorProfile()
+		if profile == termenv.Ascii {
+			profile = termenv.ANSI
+		}
+		lipgloss.SetColorProfile(profile)
 	}
 	return dashboard(ctx, b, q, sample)
 }

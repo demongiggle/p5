@@ -7,15 +7,8 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
-
-var accent = lipgloss.NewStyle().Foreground(lipgloss.Color("80")).Bold(true)
-var muted = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
-var green = lipgloss.NewStyle().Foreground(lipgloss.Color("114"))
-var red = lipgloss.NewStyle().Foreground(lipgloss.Color("210"))
-var highlight = lipgloss.NewStyle().Reverse(true)
 
 type result struct {
 	rows                       []entry
@@ -35,7 +28,7 @@ type model struct {
 	filter, mode, notice, body, title, description string
 	focus                                          entry
 	rendered                                       []string
-	failed                                         bool
+	failed, noticeError                            bool
 	choices                                        []entry
 	choice                                         int
 	side                                           bool
@@ -93,6 +86,7 @@ func (m *model) ask(mode, value string) tea.Cmd {
 	m.input.CursorEnd()
 	m.input.Width = max(5, m.width-6)
 	m.input.Prompt = "› "
+	m.input.PromptStyle = accent
 	return m.input.Focus()
 }
 func (m *model) page(q query) tea.Cmd {
@@ -138,7 +132,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case destinations:
 		m.busy = false
 		if v.err != nil {
-			m.notice = line(v.err.Error())
+			m.setError(v.err.Error())
 			return m, nil
 		}
 		m.choices = v.rows
@@ -148,7 +142,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case result:
 		m.busy = false
 		if v.err != nil {
-			m.notice = line(v.err.Error())
+			m.setError(v.err.Error())
 			m.failed = !v.detail && !v.refresh
 			if v.refresh {
 				return m, m.load()
@@ -170,6 +164,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pos = 0
 				m.filter = ""
 			}
+			m.noticeError = false
 			m.notice = line(v.notice)
 			return m, m.load()
 		}
@@ -337,21 +332,23 @@ func (m *model) hints() string {
 func (m *model) View() string {
 	width := max(1, m.width-2)
 	clip := func(s string) string { return ansi.Truncate(s, width, "…") }
-	mode := "LIVE"
+	mode := green.Bold(true).Render("LIVE")
 	if m.sample {
-		mode = "DEMO"
+		mode = violet.Bold(true).Render("DEMO")
 	}
-	lines := []string{clip(accent.Render("p5") + "  /  Perforce     " + muted.Render(line(m.workspace)+"  "+mode))}
+	lines := []string{clip(highlight.Render(" p5 ") + "  Perforce    " + accent.Render(line(m.workspace)) + "  " + mode)}
 	var tabs []string
 	for i, name := range sections {
-		label := fmt.Sprintf("%d %s", i+1, name)
+		label := fmt.Sprintf(" %d %s ", i+1, name)
+		style := sectionStyles[i]
 		if section(i) == m.q.Page {
-			label = accent.Render(label)
+			style = style.Bold(true).Reverse(true)
 		}
-		tabs = append(tabs, label)
+		tabs = append(tabs, style.Render(label))
 	}
-	lines = append(lines, clip(strings.Join(tabs, "   ")))
+	lines = append(lines, clip(strings.Join(tabs, " ")))
 	rows := m.visible()
+	headingStyle := sectionStyles[m.q.Page].Bold(true)
 	head := sections[m.q.Page]
 	if m.q.Change != "" {
 		head = "Pending / CL " + m.q.Change + "   ·   s submit"
@@ -366,25 +363,29 @@ func (m *model) View() string {
 	var content []string
 	switch {
 	case m.busy:
-		content = []string{"Working…"}
+		content = []string{amber.Render("Working…")}
 	case m.mode == "picker":
 		head = fmt.Sprintf("Move %d file(s) to changelist", len(m.targets()))
 		start := max(0, m.choice-m.room()+1)
 		for i := start; i < min(len(m.choices), start+m.room()); i++ {
-			s := clip(m.choices[i].ID + "    " + line(m.choices[i].Label))
+			label := line(m.choices[i].Label)
 			if i == m.choice {
-				s = highlight.Render(s)
+				label = highlight.Render(" " + label + " ")
 			}
-			content = append(content, s)
+			content = append(content, violet.Render(m.choices[i].ID)+"    "+label)
 		}
 	case m.failed && m.mode == "":
+		headingStyle = red.Bold(true)
 		head = "Could not load " + sections[m.q.Page]
 		content = strings.Split(ansi.Hardwrap(m.notice, width, true), "\n")
 		content = content[:min(m.room(), len(content))]
 	case m.mode == "help":
 		head = "Keyboard shortcuts"
 		start := min(m.offset, max(0, len(helpLines)-m.room()))
-		content = helpLines[start:min(len(helpLines), start+m.room())]
+		for _, item := range helpLines[start:min(len(helpLines), start+m.room())] {
+			key, desc, _ := strings.Cut(item, "  ")
+			content = append(content, accent.Render(key)+"  "+desc)
+		}
 	case m.mode == "detail" || m.mode == "filelog":
 		head = line(m.title)
 		if m.ignore && m.mode == "detail" {
@@ -405,6 +406,10 @@ func (m *model) View() string {
 		}
 	case m.mode != "" && m.mode != "filter":
 		head = m.question()
+		headingStyle = amber.Bold(true)
+		if m.mode == "revert" {
+			headingStyle = red.Bold(true)
+		}
 		content = []string{m.input.View()}
 		switch m.mode {
 		case "revert", "reconcile", "new", "submit":
@@ -429,22 +434,7 @@ func (m *model) View() string {
 		start := max(0, m.pos-m.room()+1)
 		for i := start; i < min(len(rows), start+m.room()); i++ {
 			f := rows[i]
-			marker := " "
-			if m.marks[f.ID] {
-				marker = "✓"
-			}
-			s := fmt.Sprintf("%s %-9s  %s", marker, line(f.Kind), line(f.Label))
-			if f.Group != "" {
-				s += "   " + line(f.Group)
-			}
-			if f.Note != "" {
-				s += "   " + line(f.Note)
-			}
-			s = clip(s)
-			if i == m.pos {
-				s = highlight.Render(s)
-			}
-			content = append(content, s)
+			content = append(content, renderEntry(f, i == m.pos, m.marks[f.ID]))
 		}
 		if len(rows) == 0 {
 			empty := "No items in this view."
@@ -458,7 +448,7 @@ func (m *model) View() string {
 			content = []string{empty}
 		}
 	}
-	lines = append(lines, "", clip(head))
+	lines = append(lines, "", clip(headingStyle.Render(head)))
 	for _, s := range content {
 		lines = append(lines, clip(s))
 	}
@@ -471,11 +461,20 @@ func (m *model) View() string {
 		if m.failed && m.mode == "" {
 			lines = append(lines, "r retry   ·   5 workspaces   ·   q quit")
 		} else {
-			lines = append(lines, clip(m.notice))
+			style := green
+			if m.noticeError {
+				style = red
+			}
+			lines = append(lines, clip(style.Render(m.notice)))
 		}
 	}
-	lines = append(lines, clip(muted.Render(m.hints())))
+	lines = append(lines, clip(renderHints(m.hints())))
 	return strings.Join(lines[:min(len(lines), max(1, m.height))], "\n")
 }
 
 var helpLines = strings.Split("Tab / Shift+Tab   Next / previous view\n1–5               Jump to a view\nj/k or arrows     Move or scroll\nPgDn / PgUp       Move one page\n/                 Filter this list\nr                 Refresh\nSpace / a         Mark one / all visible files\nEnter / l         Inspect item / file history\nc / m / x         New changelist / move / revert\no                 Open local changes in Perforce\ns                 Submit entire reviewed changelist\nb / w             Split layout / ignore whitespace\nEsc / q           Back / quit", "\n")
+
+func (m *model) setError(message string) {
+	m.notice = line(message)
+	m.noticeError = true
+}

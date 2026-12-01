@@ -129,7 +129,7 @@ func (m *model) promptKey(key tea.KeyMsg) tea.Cmd {
 		a.Description = value
 		a.Value = m.focus.ID
 		if value == "" {
-			m.notice = "Enter a description"
+			m.setError("Enter a description")
 			return nil
 		}
 		if m.mode == "description" {
@@ -145,7 +145,7 @@ func (m *model) promptKey(key tea.KeyMsg) tea.Cmd {
 			want = m.mode
 		}
 		if value != want {
-			m.notice = "Type " + want + " to confirm, or press Esc"
+			m.setError("Type " + want + " to confirm, or press Esc")
 			return nil
 		}
 		switch m.mode {
