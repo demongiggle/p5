@@ -25,7 +25,9 @@ For live work, put the Perforce `p4` client on your PATH and configure your usua
 4. From the changelist's file list, press `s` to submit the entire change. The confirmation shows its file count, including files outside the current filter. For the default changelist, p5 also prompts for a description.
 5. Open **History** with `4` and press Enter on the submission to see its description, affected files and available diffs.
 
-**Workspaces** (`5`) lists clients owned by the configured user. Enter selects a client for the current p5 session. Each subsequent live request uses that client. Your shell keeps its existing P4CLIENT setting.
+`p5 ws` opens the workspace selector. Press Enter or Space to save the highlighted workspace as your Perforce default with `p4 set P4CLIENT=<name>`. An exported `P4CLIENT` or directory-specific `P4CONFIG` can override that default. Filter by name, root, host or description with `/`. Use `p5 ws -u alice` (also `--user alice`) to list another user’s clients, or `p5 ws --no-tui` for a table with roots, hosts and last access dates.
+
+The dashboard’s **Workspaces** tab (`5`) lists clients owned by the configured user. Enter selects a client for the current p5 session. Each subsequent live request uses that client. Your shell keeps its existing P4CLIENT setting.
 
 ## Navigation
 
@@ -53,7 +55,7 @@ p5 changes -m 50         # latest 50 submitted changes in the client view
 p5 ws --plain            # print workspace rows for a script
 ```
 
-The dashboard commands support `--demo` (also `--dummy-data`) and `--plain` (also `--no-tui`). Piped output automatically uses plain mode. Each tab-separated row contains the kind, label, group and note displayed by the view. Working-file labels are workspace-relative when Perforce returns a mapped client path.
+The dashboard commands support `--demo` (also `--dummy-data`) and `--plain` (also `--no-tui`). Piped output automatically uses plain mode. In plain mode, each tab-separated row contains the kind, label, group and note displayed by the view. Working-file labels are workspace-relative when Perforce returns a mapped client path.
 
 The following direct commands invoke the live p4 CLI and stream its output. They accept native file specifications and options. Delete and revert ask for confirmation unless passed `-y`.
 

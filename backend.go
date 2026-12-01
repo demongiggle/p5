@@ -39,6 +39,7 @@ type action struct {
 	Files                    []string
 }
 type backend interface {
+	workspaces(context.Context, string) (workspaceList, error)
 	Workspace() string
 	Filelog(context.Context, entry) (string, error)
 	List(context.Context, query) ([]entry, error)
@@ -96,7 +97,8 @@ func (l *live) execute(ctx context.Context, input string, out interface {
 	cmd.Stdout = out
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	if err != nil {
+	// Some p4 commands, including set on Linux, report a client error but exit zero.
+	if err != nil || strings.HasPrefix(stderr.String(), "Perforce client error:") {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -162,6 +164,11 @@ func (l *live) one(ctx context.Context, args ...string) (record, error) {
 	return rs[len(rs)-1], nil
 }
 func (l *live) List(ctx context.Context, q query) ([]entry, error) {
+	if q.Page == workspaces {
+		list, err := l.workspaces(ctx, "")
+		l.active = list.current
+		return list.entries(), err
+	}
 	info, e := l.one(ctx, "info")
 	if e != nil {
 		return nil, e
@@ -182,8 +189,6 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 		args = []string{"changes", "-s", "pending", "-u", user, "-c", client, "-l"}
 	case history:
 		args = []string{"changes", "-s", "submitted", "-l", "-m", strconv.Itoa(q.Limit), scope}
-	case workspaces:
-		args = []string{"clients", "-u", user}
 	}
 	rs, e := l.records(ctx, args...)
 	if e != nil {
@@ -220,16 +225,6 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 			}
 			ts, _ := strconv.ParseInt(r.str("time"), 10, 64)
 			item = entry{id, strings.TrimSpace(r.str("desc")), "CL " + id, time.Unix(ts, 0).Format("2006-01-02"), r.str("user")}
-		case workspaces:
-			id := r.str("client")
-			if id == "" {
-				continue
-			}
-			kind := "client"
-			if id == client {
-				kind = "active"
-			}
-			item = entry{id, id, kind, r.str("Host"), r.str("Root")}
 		}
 		rows = append(rows, item)
 	}
@@ -282,6 +277,18 @@ func (l *live) Detail(ctx context.Context, page section, f entry, ignore bool) (
 }
 func (l *live) Apply(ctx context.Context, a action) (string, error) {
 	switch a.Verb {
+	case "save-workspace":
+		if _, err := l.run(ctx, "", "set", "P4CLIENT="+a.Value); err != nil {
+			return "", err
+		}
+		info, err := l.one(ctx, "info")
+		if err != nil {
+			return "Saved P4CLIENT=" + a.Value + "; could not check active workspace: " + err.Error(), nil
+		}
+		if current := info.str("clientName"); current != a.Value {
+			return "Saved P4CLIENT=" + a.Value + "; active workspace is " + current + " (check P4CONFIG or your environment)", nil
+		}
+		return "Switched to " + a.Value, nil
 	case "switch":
 		l.client = a.Value
 		return "Active for this session: " + a.Value, nil

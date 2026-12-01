@@ -39,7 +39,7 @@ func newDemo() *demo {
 	}
 	return d
 }
-func (d *demo) List(_ context.Context, q query) ([]entry, error) {
+func (d *demo) List(ctx context.Context, q query) ([]entry, error) {
 	s := d.spaces[d.current]
 	switch q.Page {
 	case opened:
@@ -57,15 +57,8 @@ func (d *demo) List(_ context.Context, q query) ([]entry, error) {
 	case history:
 		return slices.Clone(s.log[:min(q.Limit, len(s.log))]), nil
 	default:
-		var rows []entry
-		for _, name := range []string{"atlas-main", "atlas-release"} {
-			kind := "client"
-			if name == d.current {
-				kind = "active"
-			}
-			rows = append(rows, entry{name, name, kind, "linux", "~/work/" + name})
-		}
-		return rows, nil
+		list, err := d.workspaces(ctx, "")
+		return list.entries(), err
 	}
 }
 func (d *demo) Detail(_ context.Context, _ section, f entry, _ bool) (string, error) {
@@ -74,11 +67,12 @@ func (d *demo) Detail(_ context.Context, _ section, f entry, _ bool) (string, er
 func (d *demo) Apply(_ context.Context, a action) (string, error) {
 	s := d.spaces[d.current]
 	switch a.Verb {
-	case "switch":
+	case "switch", "save-workspace":
 		if d.spaces[a.Value] == nil {
 			return "", fmt.Errorf("unknown client %s", a.Value)
 		}
 		d.current = a.Value
+		return "Switched to " + a.Value + " (demo)", nil
 	case "edit-description":
 		for i, f := range s.changes {
 			if f.ID == a.Value {

@@ -140,4 +140,26 @@ func TestPerforceWorkflow(t *testing.T) {
 	if len(rs) != 1 || rs[0].Kind != "active" {
 		t.Fatal(rs)
 	}
+
+	run(run("", "client", "-o", "second"), "client", "-i")
+	others, err := l.workspaces(ctx, "another-owner")
+	if err != nil || len(others.clients) != 0 {
+		t.Fatalf("owner filter: %+v, %v", others, err)
+	}
+	out, err := l.Apply(ctx, action{Verb: "save-workspace", Value: "second"})
+	if err != nil || !strings.Contains(out, "active workspace is p5test") {
+		t.Fatalf("exported P4CLIENT override: %q, %v", out, err)
+	}
+	if err := os.Unsetenv("P4CLIENT"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := &live{}
+	work, err := fresh.workspaces(ctx, "p5tester")
+	if err != nil || len(work.clients) != 2 || work.current != "second" || work.clients[0].name != "second" {
+		t.Fatalf("saved workspace: %+v, %v", work, err)
+	}
+	t.Setenv("P4ENVIRO", filepath.Join(root, "missing-dir", "enviro"))
+	if _, err := fresh.Apply(ctx, action{Verb: "save-workspace", Value: "p5test"}); err == nil {
+		t.Fatal("reported success for unwritable P4ENVIRO")
+	}
 }

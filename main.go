@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"unicode"
 
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/term"
 	"github.com/muesli/termenv"
@@ -23,6 +25,7 @@ import (
 const usage = `p5  ·  Perforce workbench
 
   p5 [--demo] [--color] [--plain] [status | local | change | submit | changes | ws]
+  p5 ws [-u USER | --user USER] [--no-tui]   List and switch workspaces
   p5 change CL                      Review the files in a pending changelist
   p5 submit -c CL                   Open the submission review for CL
   p5 changes -m LIMIT               Browse recent submitted changes
@@ -81,14 +84,17 @@ func direct(ctx context.Context, cmd string, args []string) error {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	var sample, plain, forceColor bool
+	var sample, plain, table, forceColor bool
+	var owner string
 	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool {
 		switch s {
 		case "--demo", "--dummy-data":
 			sample = true
 		case "--color":
 			forceColor = true
-		case "--plain", "--no-tui":
+		case "--no-tui":
+			table = true
+		case "--plain":
 			plain = true
 		default:
 			return false
@@ -119,6 +125,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fs.IntVar(&q.Limit, "m", 100, "history limit")
 	case "ws":
 		q.Page = workspaces
+		fs.StringVar(&owner, "u", "", "workspace owner")
+		fs.StringVar(&owner, "user", "", "workspace owner")
 	case "diff", "filelog", "edit", "add", "delete", "revert", "sync":
 		if sample {
 			return errors.New("direct file commands require live mode; use p5 --demo to try file actions interactively")
@@ -148,7 +156,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if sample {
 		b = newDemo()
 	}
-	if plain || !term.IsTerminal(os.Stdout.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
+	if plain || table || !term.IsTerminal(os.Stdout.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
+		if cmd == "ws" {
+			list, err := b.workspaces(ctx, owner)
+			if err != nil {
+				return err
+			}
+			return list.write(out, !table)
+		}
 		rows, err := b.List(ctx, q)
 		if err != nil {
 			return err
@@ -164,6 +179,15 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			profile = termenv.ANSI
 		}
 		lipgloss.SetColorProfile(profile)
+	}
+	if cmd == "ws" {
+		s := &selector{ctx: ctx, b: b, owner: owner, sample: sample, width: 80, height: 24, input: textinput.New()}
+		s.input.Prompt = "Filter: "
+		_, err := tea.NewProgram(s, tea.WithAltScreen(), tea.WithContext(ctx)).Run()
+		if err == nil && s.summary != "" {
+			_, err = fmt.Fprintln(out, s.summary)
+		}
+		return err
 	}
 	return dashboard(ctx, b, q, sample)
 }
