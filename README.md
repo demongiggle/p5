@@ -19,7 +19,7 @@ For live work, put the Perforce `p4` client on your PATH and configure your usua
 
 ## Update p5
 
-Run `p5 update` to install the latest stable GitHub release for Linux amd64 or arm64. Use `./p5 update` for a binary in the current directory. The command replaces the executable you invoked, so its containing directory must be writable. It preserves symlinks and skips the download when the installed version is already current or newer. A `dev` build can update directly to a release. Run `p5 --version` to see the installed version.
+Run `p5 update` to install the latest stable GitHub release for Linux amd64 or arm64. Releases ship the binary as a `.tar.gz` archive so the execute bit survives the download; `p5 update` fetches the archive and installs the `p5` binary inside it (raw binaries from older releases are still accepted). Use `./p5 update` for a binary in the current directory. The command replaces the executable you invoked, so its containing directory must be writable. It preserves symlinks and skips the download when the installed version is already current or newer. A `dev` build can update directly to a release. Run `p5 --version` to see the installed version.
 
 ## Review and submit a change
 
@@ -75,7 +75,7 @@ p5 sync -n               # preview a recursive sync from this directory
 
 ## Development
 
-To prepare a release, check out its version tag and run `make release`. Attach both `dist/p5_linux_amd64` and `dist/p5_linux_arm64` to the GitHub release as raw binaries. The build embeds the checked-out tag. To specify it explicitly, use a command such as `make release VERSION=v1.2.3` and publish under the same tag.
+To prepare a release, check out its version tag and run `make release`. Attach both `dist/p5_linux_amd64.tar.gz` and `dist/p5_linux_arm64.tar.gz` to the GitHub release — do not attach raw binaries, as a browser download of a raw binary loses the execute bit. Each tarball contains a single `p5` binary. The build embeds the checked-out tag. To specify it explicitly, use a command such as `make release VERSION=v1.2.3` and publish under the same tag.
 
 ```sh
 go test -race ./...
