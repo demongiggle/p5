@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,21 +12,26 @@ import (
 type sandbox struct {
 	files, candidates, changes, log []entry
 	patches                         map[string]string
+	logFiles                        map[string][]string
 }
 type demo struct {
 	current string
 	spaces  map[string]*sandbox
 	serial  int
+	path    *pathScope
+	label   string
 }
 
 func newDemo() *demo {
-	d := &demo{"atlas-main", map[string]*sandbox{}, 105}
+	d := &demo{current: "atlas-main", spaces: map[string]*sandbox{}, serial: 105}
 	for _, name := range []string{"atlas-main", "atlas-release"} {
-		s := &sandbox{patches: map[string]string{}}
+		s := &sandbox{patches: map[string]string{}, logFiles: map[string][]string{}}
 		d.spaces[name] = s
 		s.log = []entry{{"102", "Keep the last successful build", "CL 102", "2026-03-24", "mei"}, {"101", "Document release checks", "CL 101", "2026-03-23", "sam"}}
 		s.patches["102"] = "@@ -8,2 +8,2 @@\n-keep = 1\n+keep = 3"
 		s.patches["101"] = "Affected files\n  docs/release.md (add)\n\n+Run the smoke tests before tagging."
+		s.logFiles["102"] = []string{"cmd/atlas/main.go", "config/release.toml"}
+		s.logFiles["101"] = []string{"docs/release.md"}
 		if name == "atlas-release" {
 			continue
 		}
@@ -41,26 +47,169 @@ func newDemo() *demo {
 }
 func (d *demo) List(ctx context.Context, q query) ([]entry, error) {
 	s := d.spaces[d.current]
+	scope := d.pathScope()
+	prefix := d.filterPrefix(scope)
+	display := d.matchSuffix(scope.cwd)
+	d.label = d.labelFor(scope, display)
 	switch q.Page {
 	case opened:
 		var rows []entry
 		for _, v := range s.files {
-			if q.Change == "" || q.Change == v.Group {
-				rows = append(rows, v)
+			if q.Change != "" && q.Change != v.Group {
+				continue
 			}
+			if !underPrefix(v.Label, prefix) {
+				continue
+			}
+			rows = append(rows, trimEntry(v, display))
 		}
 		return rows, nil
 	case local:
-		return slices.Clone(s.candidates), nil
+		var rows []entry
+		for _, v := range s.candidates {
+			if underPrefix(v.Label, prefix) {
+				rows = append(rows, trimEntry(v, display))
+			}
+		}
+		return rows, nil
 	case pending:
-		return append([]entry{{ID: "default", Label: "Default changelist", Kind: "pending"}}, s.changes...), nil
+		rows := []entry{}
+		if anyUnder(groupFiles(s, "default"), prefix) {
+			rows = append(rows, entry{ID: "default", Label: "Default changelist", Kind: "pending"})
+		}
+		for _, change := range s.changes {
+			if anyUnder(groupFiles(s, change.ID), prefix) {
+				rows = append(rows, change)
+			}
+		}
+		return rows, nil
 	case history:
-		return slices.Clone(s.log[:min(q.Limit, len(s.log))]), nil
+		if q.Limit < 1 {
+			return nil, nil
+		}
+		var rows []entry
+		for _, change := range s.log {
+			if !anyUnder(s.logFiles[change.ID], prefix) {
+				continue
+			}
+			rows = append(rows, change)
+			if len(rows) == q.Limit {
+				break
+			}
+		}
+		return rows, nil
 	default:
 		list, err := d.workspaces(ctx, "")
 		return list.entries(), err
 	}
 }
+
+func (d *demo) pathScope() pathScope {
+	if d.path != nil {
+		return *d.path
+	}
+	return defaultPathScope()
+}
+
+// filterPrefix maps a scope onto the sample tree. The demo has no real
+// workspace root, so it matches the longest trailing folder path that names a
+// sample directory (for example .../cmd/atlas) and joins an explicit path below
+// the current folder onto that location.
+func (d *demo) filterPrefix(scope pathScope) string {
+	if scope.all {
+		return ""
+	}
+	cwdPrefix := d.matchSuffix(scope.cwd)
+	if !scope.explicit {
+		return cwdPrefix
+	}
+	if strings.HasPrefix(scope.spec, "//") {
+		return d.depotPrefix(scope.spec)
+	}
+	if rel, err := filepath.Rel(scope.cwd, scope.root); err == nil && !isOutside(rel) {
+		if rel == "." {
+			return cwdPrefix
+		}
+		return strings.Trim(cwdPrefix+"/"+filepath.ToSlash(rel), "/")
+	}
+	return d.matchSuffix(scope.root)
+}
+
+func (d *demo) labelFor(scope pathScope, display string) string {
+	switch {
+	case scope.all:
+		return "all"
+	case scope.explicit && strings.HasPrefix(scope.spec, "//"):
+		return scope.spec
+	case scope.explicit && scope.label != "":
+		return scope.label
+	}
+	return display
+}
+
+// matchSuffix finds the longest trailing folder path that names a sample
+// directory. It lets the demo follow either the process folder or an explicit
+// absolute path that sits outside it.
+func (d *demo) matchSuffix(dir string) string {
+	parts := strings.Split(filepath.ToSlash(dir), "/")
+	for n := len(parts); n > 0; n-- {
+		candidate := strings.Trim(strings.Join(parts[len(parts)-n:], "/"), "/")
+		if candidate == "" {
+			continue
+		}
+		if d.hasPath(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (d *demo) depotPrefix(spec string) string {
+	spec = strings.TrimSuffix(spec, "/...")
+	if spec == "//..." || spec == "//"+d.current || strings.Count(spec, "/") == 2 {
+		return ""
+	}
+	client := "//" + d.current + "/"
+	if strings.HasPrefix(spec, client) {
+		return strings.TrimPrefix(spec, client)
+	}
+	return depotPrefix(spec)
+}
+
+func (d *demo) hasPath(prefix string) bool {
+	for _, s := range d.spaces {
+		for _, group := range [][]entry{s.files, s.candidates} {
+			for _, f := range group {
+				if underPrefix(f.Label, prefix) {
+					return true
+				}
+			}
+		}
+		for _, files := range s.logFiles {
+			if anyUnder(files, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func groupFiles(s *sandbox, group string) []string {
+	var paths []string
+	for _, f := range s.files {
+		if f.Group == group {
+			paths = append(paths, f.Label)
+		}
+	}
+	return paths
+}
+
+func trimEntry(f entry, prefix string) entry {
+	f.Label = trimPathPrefix(f.Label, prefix)
+	return f
+}
+
+func (d *demo) Scope() string { return d.label }
 func (d *demo) Detail(_ context.Context, _ section, f entry, _ bool) (string, error) {
 	return d.spaces[d.current].patches[f.ID], nil
 }
@@ -108,11 +257,18 @@ func (d *demo) Apply(_ context.Context, a action) (string, error) {
 			return true
 		})
 	case "submit":
-		var parts []string
+		var parts, paths, submitted []string
+		all := a.Value != "default" || len(a.Files) == 0
 		for _, f := range s.files {
-			if f.Group == a.Value {
-				parts = append(parts, f.Label+"\n"+s.patches[f.ID])
+			if f.Group != a.Value {
+				continue
 			}
+			if !all && !slices.Contains(a.Files, f.ID) {
+				continue
+			}
+			parts = append(parts, f.Label+"\n"+s.patches[f.ID])
+			paths = append(paths, f.Label)
+			submitted = append(submitted, f.ID)
 		}
 		if len(parts) == 0 {
 			return "", fmt.Errorf("changelist is empty")
@@ -130,9 +286,12 @@ func (d *demo) Apply(_ context.Context, a action) (string, error) {
 			}
 		}
 		s.patches[id] = strings.Join(parts, "\n\n")
+		s.logFiles[id] = paths
 		s.log = append([]entry{{id, title, "CL " + id, "today", "you"}}, s.log...)
-		s.files = slices.DeleteFunc(s.files, func(f entry) bool { return f.Group == a.Value })
-		s.changes = slices.DeleteFunc(s.changes, func(f entry) bool { return f.ID == id })
+		s.files = slices.DeleteFunc(s.files, func(f entry) bool { return slices.Contains(submitted, f.ID) })
+		if a.Value != "default" {
+			s.changes = slices.DeleteFunc(s.changes, func(f entry) bool { return f.ID == a.Value })
+		}
 		return "Submitted CL " + id, nil
 	default:
 		return "", fmt.Errorf("unknown action %s", a.Verb)

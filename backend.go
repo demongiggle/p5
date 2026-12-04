@@ -46,11 +46,24 @@ type backend interface {
 	Detail(context.Context, section, entry, bool) (string, error)
 	Apply(context.Context, action) (string, error)
 }
-type live struct{ client, active string }
+type live struct {
+	client, active, label string
+	path                  *pathScope
+}
 
 func (l *live) Workspace() string { return l.active }
+func (l *live) Scope() string     { return l.label }
 func (l *live) Filelog(ctx context.Context, f entry) (string, error) {
-	return l.preview(ctx, "filelog", "-l", "-m", "100", f.ID)
+	body, err := l.preview(ctx, "filelog", "-l", "-m", "100", f.ID)
+	return replacePath(body, f), err
+}
+
+// replacePath keeps displayed diffs and logs relative to the command's scope.
+func replacePath(body string, f entry) string {
+	if f.ID == "" || f.Label == "" || f.ID == f.Label {
+		return body
+	}
+	return strings.ReplaceAll(body, f.ID, f.Label)
 }
 
 const previewLimit = 512 << 10
@@ -167,6 +180,7 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 	if q.Page == workspaces {
 		list, err := l.workspaces(ctx, "")
 		l.active = list.current
+		l.label = ""
 		return list.entries(), err
 	}
 	info, e := l.one(ctx, "info")
@@ -175,7 +189,17 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 	}
 	client, user := info.str("clientName"), info.str("userName")
 	l.active = client
-	scope := "//" + client + "/..."
+	scope, e := l.scopeFor(info)
+	if e != nil {
+		return nil, e
+	}
+	l.label = l.scopeLabel(info, scope)
+	root := info.str("clientRoot")
+	if root != "" {
+		if abs, err := filepath.Abs(root); err == nil {
+			root = abs
+		}
+	}
 	var args []string
 	switch q.Page {
 	case opened:
@@ -184,18 +208,21 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 			args = append(args, "-c", q.Change)
 		}
 	case local:
-		args = []string{"reconcile", "-n", scope}
+		args = []string{"reconcile", "-n"}
 	case pending:
 		args = []string{"changes", "-s", "pending", "-u", user, "-c", client, "-l"}
 	case history:
-		args = []string{"changes", "-s", "submitted", "-l", "-m", strconv.Itoa(q.Limit), scope}
+		args = []string{"changes", "-s", "submitted", "-l", "-m", strconv.Itoa(q.Limit)}
+	}
+	if spec := l.pathSpec(client, scope, q.Page); spec != "" {
+		args = append(args, spec)
 	}
 	rs, e := l.records(ctx, args...)
 	if e != nil {
 		return nil, e
 	}
 	var rows []entry
-	if q.Page == pending {
+	if q.Page == pending && l.hasDefault(ctx, scope) {
 		rows = append(rows, entry{ID: "default", Label: "Default changelist", Kind: "pending"})
 	}
 	for _, r := range rs {
@@ -206,17 +233,7 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 			if id == "" {
 				continue
 			}
-			path := r.str("clientFile")
-			if strings.HasPrefix(path, "//"+client+"/") {
-				path = strings.TrimPrefix(path, "//"+client+"/")
-			} else if filepath.IsAbs(path) && !strings.HasPrefix(path, "//") {
-				if rel, err := filepath.Rel(info.str("clientRoot"), path); err == nil {
-					path = rel
-				}
-			}
-			if path == "" {
-				path = id
-			}
+			path := localPath(root, client, scope, r, id)
 			item = entry{id, path, r.str("action"), r.str("change"), r.str("type")}
 		case pending, history:
 			id := r.str("change")
@@ -238,6 +255,105 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 	}
 	return rows, nil
 }
+
+func (l *live) scopeFor(info record) (pathScope, error) {
+	scope := defaultPathScope()
+	if l.path != nil {
+		scope = *l.path
+	}
+	if scope.all || strings.HasPrefix(scope.spec, "//") {
+		return scope, nil
+	}
+	root := info.str("clientRoot")
+	if root == "" {
+		return scope, nil
+	}
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
+	if rel, err := filepath.Rel(root, scope.root); err != nil || isOutside(rel) {
+		label := scope.label
+		if label == "" || label == "." {
+			label = scope.cwd
+		}
+		return scope, fmt.Errorf("current path %s is not inside workspace %s (%s); use --all to ignore the workspace", label, info.str("clientName"), root)
+	}
+	return scope, nil
+}
+
+// pathSpec returns the Perforce file argument for the current view. The whole
+// workspace keeps the old client-scoped behavior; every other view is anchored
+// at the path the command was run from.
+func (l *live) pathSpec(client string, scope pathScope, page section) string {
+	if !scope.all {
+		return scope.spec
+	}
+	if page == local || page == history {
+		return "//" + client + "/..."
+	}
+	return ""
+}
+
+func (l *live) hasDefault(ctx context.Context, scope pathScope) bool {
+	if scope.all {
+		return true
+	}
+	rs, err := l.records(ctx, "opened", "-c", "default", scope.spec)
+	return err == nil && len(rs) > 0
+}
+
+func (l *live) scopeLabel(info record, scope pathScope) string {
+	switch {
+	case scope.all:
+		return "all"
+	case scope.explicit && scope.label != "":
+		return scope.label
+	}
+	root := info.str("clientRoot")
+	if root != "" {
+		if abs, err := filepath.Abs(root); err == nil {
+			root = abs
+		}
+		if rel, err := filepath.Rel(root, scope.cwd); err == nil && !isOutside(rel) && rel != "." {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return ""
+}
+
+// localPath renders a client record relative to the command's scope. A scoped
+// command shows paths from the directory it was run in; --all shows paths from
+// the workspace root, matching the previous behavior.
+func localPath(root, client string, scope pathScope, r record, depot string) string {
+	path := r.str("clientFile")
+	abs := ""
+	if strings.HasPrefix(path, "//"+client+"/") {
+		rel := strings.TrimPrefix(path, "//"+client+"/")
+		if root != "" {
+			abs = filepath.Join(root, rel)
+		} else {
+			path = rel
+		}
+	} else if filepath.IsAbs(path) && !strings.HasPrefix(path, "//") {
+		abs = path
+	} else if strings.HasPrefix(depot, "//"+client+"/") && root != "" {
+		abs = filepath.Join(root, strings.TrimPrefix(depot, "//"+client+"/"))
+	}
+	if abs != "" {
+		base := scope.cwd
+		if scope.all && root != "" {
+			base = root
+		}
+		if rel, err := filepath.Rel(base, abs); err == nil {
+			path = rel
+		}
+	}
+	if path == "" {
+		path = depot
+	}
+	return filepath.ToSlash(path)
+}
+
 func (l *live) Detail(ctx context.Context, page section, f entry, ignore bool) (string, error) {
 	diff := "-du"
 	if ignore {
@@ -272,7 +388,8 @@ func (l *live) Detail(ctx context.Context, page section, f entry, ignore bool) (
 		}
 		return prefix + strings.ReplaceAll(strings.TrimSuffix(body, "\n"), "\n", "\n"+prefix), nil
 	default:
-		return l.preview(ctx, "diff", "-f", diff, f.ID)
+		body, err := l.preview(ctx, "diff", "-f", diff, f.ID)
+		return replacePath(body, f), err
 	}
 }
 func (l *live) Apply(ctx context.Context, a action) (string, error) {
@@ -335,7 +452,11 @@ func (l *live) Apply(ctx context.Context, a action) (string, error) {
 		return l.run(ctx, "", append([]string{"reopen", "-c", a.Value}, a.Files...)...)
 	case "submit":
 		if a.Value == "default" {
-			return l.run(ctx, "", "submit", "-d", a.Description)
+			args := []string{"submit", "-d", a.Description}
+			if len(a.Files) > 0 {
+				args = append(args, a.Files...)
+			}
+			return l.run(ctx, "", args...)
 		}
 		return l.run(ctx, "", "submit", "-c", a.Value)
 	case "reconcile", "revert":

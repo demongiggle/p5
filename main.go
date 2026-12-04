@@ -25,10 +25,12 @@ import (
 const usage = `p5  ·  Perforce workbench
 
   p5 [--demo] [--color] [--plain] [status | local | change | submit | changes | ws]
+  p5 [status|local] [-a] [PATH]       Files under PATH (default: current folder)
   p5 ws [-u USER | --user USER] [--no-tui]   List and switch workspaces
-  p5 change CL                      Review the files in a pending changelist
-  p5 submit -c CL                   Open the submission review for CL
-  p5 changes -m LIMIT               Browse recent submitted changes
+  p5 change [-a] [PATH]              Browse pending changelists
+  p5 change CL [-a] [PATH]          Review files in a pending changelist
+  p5 submit -c CL [-a] [PATH]       Open the submission review for CL
+  p5 changes -m LIMIT [-a] [PATH]   Browse submitted changes that touch PATH
   p5 diff [files...]                Print a unified working diff
   p5 filelog FILE                   Print revision history
   p5 add|edit|delete|revert FILE... Open or revert specific files
@@ -37,8 +39,9 @@ const usage = `p5  ·  Perforce workbench
   p5 --version                      Print the installed version
 
 With no command, open the workspace dashboard. Tab switches views and ? shows
-the active keys. Use --demo (or --dummy-data) for an isolated sample session.
---color enables dashboard colors even when NO_COLOR is set.
+the active keys. File views follow the current folder; pass PATH to narrow them
+or -a/--all to cover the whole workspace. Use --demo (or --dummy-data) for an
+isolated sample session. --color enables dashboard colors even when NO_COLOR is set.
 --plain (or --no-tui) prints the initial list. Piped output also uses plain mode.
 Direct file commands use the live p4 CLI and accept its native options.
 Delete and revert ask for confirmation. Pass -y to run them unattended.
@@ -69,15 +72,7 @@ func direct(ctx context.Context, cmd string, args []string) error {
 			}
 		}
 	}
-	if cmd == "diff" {
-		args = append([]string{"-du"}, args...)
-	}
-	if cmd == "filelog" {
-		args = append([]string{"-l"}, args...)
-	}
-	if cmd == "sync" && (len(args) == 0 || slices.Equal(args, []string{"-n"})) {
-		args = append(args, "...")
-	}
+	args = directArgs(cmd, args)
 	c := exec.CommandContext(ctx, "p4", append([]string{cmd}, args...)...)
 	c.Stdin = os.Stdin
 	c.Stdout = os.Stdout
@@ -85,9 +80,55 @@ func direct(ctx context.Context, cmd string, args []string) error {
 	return c.Run()
 }
 
+func scopeFlags(fs *flag.FlagSet, path *string, all *bool) {
+	fs.StringVar(path, "p", "", "path scope")
+	fs.StringVar(path, "path", "", "path scope")
+	fs.BoolVar(all, "a", false, "whole workspace")
+	fs.BoolVar(all, "all", false, "whole workspace")
+}
+
+// optionsFirst lets dashboard flags appear before or after positional paths,
+// which the standard flag package would otherwise stop parsing at.
+func optionsFirst(cmd string, args []string) []string {
+	takesValue := map[string]bool{}
+	switch cmd {
+	case "status", "opened", "local":
+		takesValue["-p"], takesValue["--path"] = true, true
+	case "change", "submit":
+		takesValue["-c"], takesValue["-p"], takesValue["--path"] = true, true, true
+	case "changes":
+		takesValue["-m"], takesValue["-p"], takesValue["--path"] = true, true, true
+	case "ws":
+		takesValue["-u"], takesValue["--user"] = true, true
+	default:
+		return args
+	}
+	var flags, rest []string
+	stop := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case stop:
+			rest = append(rest, arg)
+		case arg == "--":
+			flags = append(flags, arg)
+			stop = true
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			flags = append(flags, arg)
+			if takesValue[arg] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		default:
+			rest = append(rest, arg)
+		}
+	}
+	return append(flags, rest...)
+}
+
 func run(ctx context.Context, args []string, out io.Writer) error {
-	var sample, plain, table, forceColor bool
-	var owner string
+	var sample, plain, table, forceColor, all bool
+	var owner, pathArg string
 	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool {
 		switch s {
 		case "--demo", "--dummy-data":
@@ -107,8 +148,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprint(out, usage)
 		return nil
 	}
+	// A leading -a/--all widens the default command, like `p5 status -a`.
+	leadingAll := false
+	if len(args) > 0 && (args[0] == "-a" || args[0] == "--all") {
+		leadingAll = true
+		args = args[1:]
+	}
 	cmd := "status"
-	if len(args) > 0 {
+	if len(args) > 0 && args[0] != "-p" && args[0] != "--path" && !strings.HasPrefix(args[0], "--path=") {
 		cmd, args = args[0], args[1:]
 	}
 	q := query{Limit: 100}
@@ -131,14 +178,18 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return selfUpdate(ctx, out)
 	case "status", "opened":
 		q.Page = opened
+		scopeFlags(fs, &pathArg, &all)
 	case "local":
 		q.Page = local
+		scopeFlags(fs, &pathArg, &all)
 	case "change", "submit":
 		q.Page = pending
 		fs.StringVar(&q.Change, "c", "", "pending change")
+		scopeFlags(fs, &pathArg, &all)
 	case "changes":
 		q.Page = history
 		fs.IntVar(&q.Limit, "m", 100, "history limit")
+		scopeFlags(fs, &pathArg, &all)
 	case "ws":
 		q.Page = workspaces
 		fs.StringVar(&owner, "u", "", "workspace owner")
@@ -151,13 +202,26 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	default:
 		return fmt.Errorf("unknown command %q; run p5 --help", cmd)
 	}
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(optionsFirst(cmd, args)); err != nil {
 		return err
 	}
-	if cmd == "change" && fs.NArg() == 1 && q.Change == "" {
-		q.Change = fs.Arg(0)
-	} else if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	all = all || leadingAll
+	rest := fs.Args()
+	if cmd == "ws" {
+		if len(rest) != 0 {
+			return fmt.Errorf("unexpected arguments: %v", rest)
+		}
+	} else if cmd == "change" && q.Change == "" && len(rest) > 0 {
+		q.Change, rest = rest[0], rest[1:]
+	}
+	if len(rest) > 1 {
+		return fmt.Errorf("expected at most one path, got %v", rest)
+	}
+	if len(rest) == 1 {
+		if pathArg != "" {
+			return errors.New("path specified twice")
+		}
+		pathArg = rest[0]
 	}
 	if q.Change != "" {
 		if !validChange(q.Change) {
@@ -168,9 +232,15 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if q.Limit < 1 {
 		return errors.New("history limit must be positive")
 	}
-	var b backend = &live{}
+	scope, err := newPathScope(pathArg, all)
+	if err != nil {
+		return err
+	}
+	var b backend = &live{path: &scope}
 	if sample {
-		b = newDemo()
+		d := newDemo()
+		d.path = &scope
+		b = d
 	}
 	if plain || table || !term.IsTerminal(os.Stdout.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
 		if cmd == "ws" {

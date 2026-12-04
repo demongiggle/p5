@@ -107,6 +107,12 @@ func (m *model) question() string {
 	case "description":
 		return "Description for default changelist submission"
 	case "submit":
+		if m.path != "" && m.q.Change != "default" {
+			return "Submit the entire CL " + m.q.Change + "? This view is scoped to " + m.path + ". Type submit"
+		}
+		if m.path != "" && m.q.Change == "default" {
+			return fmt.Sprintf("Submit the %d file(s) under %s? Type submit", len(m.rows), m.path)
+		}
 		return fmt.Sprintf("Submit all %d file(s) in CL %s? Type submit", len(m.rows), m.q.Change)
 	}
 	return ""
@@ -155,6 +161,12 @@ func (m *model) promptKey(key tea.KeyMsg) tea.Cmd {
 			a.Value = m.q.Change
 			a.Description = m.description
 			m.description = ""
+			a.Files = nil
+			if a.Value == "default" && m.path != "" && m.path != "all" {
+				for _, f := range m.rows {
+					a.Files = append(a.Files, f.ID)
+				}
+			}
 		}
 	}
 	return m.apply(a)

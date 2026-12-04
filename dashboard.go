@@ -12,7 +12,7 @@ import (
 
 type result struct {
 	rows                       []entry
-	workspace                  string
+	workspace, path            string
 	body, notice               string
 	detail, refresh, submitted bool
 	err                        error
@@ -21,7 +21,7 @@ type model struct {
 	ctx                                            context.Context
 	b                                              backend
 	q                                              query
-	workspace                                      string
+	workspace, path                                string
 	sample                                         bool
 	width, height, pos, offset                     int
 	rows                                           []entry
@@ -51,8 +51,18 @@ func (m *model) load() tea.Cmd {
 	q := m.q
 	return func() tea.Msg {
 		rows, e := m.b.List(m.ctx, q)
-		return result{rows: rows, workspace: m.b.Workspace(), err: e}
+		return result{rows: rows, workspace: m.b.Workspace(), path: scopeLabel(m.b), err: e}
 	}
+}
+
+// scopeLabel is optional so small test backends only need the core interface.
+type scoped interface{ Scope() string }
+
+func scopeLabel(b backend) string {
+	if s, ok := b.(scoped); ok {
+		return s.Scope()
+	}
+	return ""
 }
 func (m *model) inspect(f entry) tea.Cmd {
 	m.busy = true
@@ -169,6 +179,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.load()
 		}
 		m.workspace = v.workspace
+		m.path = v.path
 		m.rows = v.rows
 		m.pos = min(m.pos, max(0, len(m.visible())-1))
 		return m, nil
@@ -337,6 +348,9 @@ func (m *model) View() string {
 		mode = violet.Bold(true).Render("DEMO")
 	}
 	lines := []string{clip(highlight.Render(" p5 ") + "  Perforce    " + accent.Render(line(m.workspace)) + "  " + mode)}
+	if m.path != "" {
+		lines[0] = clip(highlight.Render(" p5 ") + "  Perforce    " + accent.Render(line(m.workspace)) + "  " + mode + "  ·  " + accent.Render(line(m.path)))
+	}
 	var tabs []string
 	for i, name := range sections {
 		label := fmt.Sprintf(" %d %s ", i+1, name)

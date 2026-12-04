@@ -15,7 +15,7 @@ The dashboard uses green for additions, amber for edits, and red for deletions. 
 
 Demo mode has two sample workspaces. Edits, moves and submissions update the in-memory session. Restart the demo to reset it.
 
-For live work, put the Perforce `p4` client on your PATH and configure your usual server, user, workspace and login. From your workspace, run the built binary or install it with `go install .` and run `p5`. The dashboard shows the active client in its header.
+For live work, put the Perforce `p4` client on your PATH and configure your usual server, user, workspace and login. From your workspace, run the built binary or install it with `go install .` and run `p5`. The dashboard shows the active client in its header. Every file view follows the folder the command was run in; the header shows that folder, and `-a` (also `--all`) widens the view to the whole workspace.
 
 ## Update p5
 
@@ -23,11 +23,13 @@ Run `p5 update` to install the latest stable GitHub release for Linux amd64 or a
 
 ## Review and submit a change
 
-1. Open **Local** with `2` to see changes that Perforce can reconcile. Press Enter to preview a file. Press `o` and confirm to open it.
+1. Open **Local** with `2` to see changes that Perforce can reconcile under the current folder. Press Enter to preview a file. Press `o` and confirm to open it.
 2. Open **Opened** with `1`. Press Space to mark files, then `c` to create a changelist with those files, or `m` to pick an existing destination. With no marks, the action uses the highlighted file. Marks survive filtering and clear on refresh or a view change.
-3. Open **Pending** with `3`. Press `e` to replace a numbered changelist's description. Press Enter on a changelist to review its files. Enter on a file opens its diff. Use `b` for side-by-side layout, `w` for whitespace handling and Esc to go back.
-4. From the changelist's file list, press `s` to submit the entire change. The confirmation shows its file count, including files outside the current filter. For the default changelist, p5 also prompts for a description.
-5. Open **History** with `4` and press Enter on the submission to see its description, affected files and available diffs.
+3. Open **Pending** with `3`. Pending changelists are limited to those that touch the current folder. Press `e` to replace a numbered changelist's description. Press Enter on a changelist to review its files. Enter on a file opens its diff. Use `b` for side-by-side layout, `w` for whitespace handling and Esc to go back.
+4. From the changelist's file list, press `s` to submit the entire change. For the default changelist, p5 submits the files under the current scope and also prompts for a description. A numbered changelist is submitted as a whole even when the review is narrowed to the current folder; p5 says so in the confirmation.
+5. Open **History** with `4` and press Enter on a submission that touched the current folder to see its description, affected files and available diffs.
+
+Use `p5 status src/auth` (or `p5 changes -m 50 src/auth`) to point a command at another folder, and `p5 changes -a` to cover the whole workspace. Working-file labels are shown relative to the folder you ran the command from.
 
 `p5 ws` opens the workspace selector. Press Enter or Space to save the highlighted workspace as your Perforce default with `p4 set P4CLIENT=<name>`. An exported `P4CLIENT` or directory-specific `P4CONFIG` can override that default. Filter by name, root, host or description with `/`. Use `p5 ws -u alice` (also `--user alice`) to list another user’s clients, or `p5 ws --no-tui` for a table with roots, hosts and last access dates.
 
@@ -51,26 +53,32 @@ The dashboard’s **Workspaces** tab (`5`) lists clients owned by the configured
 ## Command entry points
 
 ```sh
-p5                       # opened files in the active workspace
-p5 local                 # preview unopened changes across the workspace
-p5 change                # pending changelists
+p5                       # opened files in the current folder
+p5 local                 # preview unopened changes in the current folder
+p5 change                # pending changelists that touch the current folder
 p5 submit -c 12345        # open that changelist for review
-p5 changes -m 50         # latest 50 submitted changes in the client view
+p5 changes -m 50         # latest 50 submitted changes under the current folder
+p5 changes -a            # latest submitted changes across the workspace
+p5 status src/auth       # opened files under src/auth
 p5 ws --plain            # print workspace rows for a script
 ```
 
-The dashboard commands support `--demo` (also `--dummy-data`) and `--plain` (also `--no-tui`). Piped output automatically uses plain mode. In plain mode, each tab-separated row contains the kind, label, group and note displayed by the view. Working-file labels are workspace-relative when Perforce returns a mapped client path.
+The dashboard commands support `--demo` (also `--dummy-data`) and `--plain` (also `--no-tui`). Piped output automatically uses plain mode. In plain mode, each tab-separated row contains the kind, label, group and note displayed by the view. Working-file labels are relative to the folder the command was run in, or to the workspace root with `-a`.
 
-The following direct commands invoke the live p4 CLI and stream its output. They accept native file specifications and options. Delete and revert ask for confirmation unless passed `-y`.
+Demo mode maps the current folder onto its sample tree: running from a directory named `docs` or `cmd/atlas` shows the matching sample files, while an unrelated folder shows the whole sample workspace.
+
+The following direct commands invoke the live p4 CLI and stream its output. They accept native file specifications and options. Paths are relative to the current folder. `p5 diff` and `p5 sync` default to the current folder when no file is given, and a directory argument is expanded recursively. Delete and revert ask for confirmation unless passed `-y`.
 
 ```sh
+p5 diff                  # diff opened files under this folder
+p5 diff src/main.go      # diff one file
 p5 add docs/guide.md
 p5 edit -c 12345 src/main.go
-p5 diff src/main.go
 p5 filelog src/main.go
 p5 delete obsolete.txt
 p5 revert -a src/main.go
-p5 sync -n               # preview a recursive sync from this directory
+p5 sync -n               # preview a recursive sync from this folder
+p5 sync src/auth         # sync that directory recursively
 ```
 
 ## Development
