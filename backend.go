@@ -58,12 +58,23 @@ func (l *live) Filelog(ctx context.Context, f entry) (string, error) {
 	return replacePath(body, f), err
 }
 
-// replacePath keeps displayed diffs and logs relative to the command's scope.
+// replacePath keeps displayed diff and filelog headers relative to the scope.
+// Only header lines are rewritten so file contents stay untouched.
 func replacePath(body string, f entry) string {
 	if f.ID == "" || f.Label == "" || f.ID == f.Label {
 		return body
 	}
-	return strings.ReplaceAll(body, f.ID, f.Label)
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, f.ID) ||
+			strings.HasPrefix(line, "==== ") ||
+			strings.HasPrefix(line, "--- ") ||
+			strings.HasPrefix(line, "+++ ") ||
+			strings.HasPrefix(line, "... "+f.ID) {
+			lines[i] = strings.ReplaceAll(line, f.ID, f.Label)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 const previewLimit = 512 << 10
@@ -271,7 +282,7 @@ func (l *live) scopeFor(info record) (pathScope, error) {
 	if abs, err := filepath.Abs(root); err == nil {
 		root = abs
 	}
-	if rel, err := filepath.Rel(root, scope.root); err != nil || isOutside(rel) {
+	if rel, err := filepath.Rel(canonical(root), canonical(scope.root)); err != nil || isOutside(rel) {
 		label := scope.label
 		if label == "" || label == "." {
 			label = scope.cwd
@@ -314,7 +325,7 @@ func (l *live) scopeLabel(info record, scope pathScope) string {
 		if abs, err := filepath.Abs(root); err == nil {
 			root = abs
 		}
-		if rel, err := filepath.Rel(root, scope.cwd); err == nil && !isOutside(rel) && rel != "." {
+		if rel, err := filepath.Rel(canonical(root), canonical(scope.cwd)); err == nil && !isOutside(rel) && rel != "." {
 			return filepath.ToSlash(rel)
 		}
 	}
@@ -340,11 +351,17 @@ func localPath(root, client string, scope pathScope, r record, depot string) str
 		abs = filepath.Join(root, strings.TrimPrefix(depot, "//"+client+"/"))
 	}
 	if abs != "" {
-		base := scope.cwd
+		base := canonical(scope.cwd)
 		if scope.all && root != "" {
-			base = root
+			base = canonical(root)
 		}
-		if rel, err := filepath.Rel(base, abs); err == nil {
+		target := abs
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			target = real
+		} else {
+			target = filepath.Join(canonical(filepath.Dir(abs)), filepath.Base(abs))
+		}
+		if rel, err := filepath.Rel(base, target); err == nil {
 			path = rel
 		}
 	}
@@ -360,6 +377,7 @@ func (l *live) Detail(ctx context.Context, page section, f entry, ignore bool) (
 		diff = "-duw"
 	}
 	if page == history {
+		// A changelist has no single local path, so keep its full description.
 		return l.preview(ctx, "describe", diff, f.ID)
 	}
 	switch f.Kind {

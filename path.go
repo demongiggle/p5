@@ -101,6 +101,18 @@ func isOutside(rel string) bool {
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// canonical resolves symlinks so logical cwd paths and p4's physical client
+// root compare correctly. Missing paths fall back to their original form.
+func canonical(path string) string {
+	if path == "" {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
+}
+
 // depotPrefix strips the depot/client root from a //... file specification.
 func depotPrefix(spec string) string {
 	spec = strings.TrimSuffix(spec, "/...")

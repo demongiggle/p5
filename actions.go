@@ -107,10 +107,11 @@ func (m *model) question() string {
 	case "description":
 		return "Description for default changelist submission"
 	case "submit":
-		if m.path != "" && m.q.Change != "default" {
+		scoped := m.path != "" && m.path != "all"
+		if scoped && m.q.Change != "default" {
 			return "Submit the entire CL " + m.q.Change + "? This view is scoped to " + m.path + ". Type submit"
 		}
-		if m.path != "" && m.q.Change == "default" {
+		if scoped && m.q.Change == "default" {
 			return fmt.Sprintf("Submit the %d file(s) under %s? Type submit", len(m.rows), m.path)
 		}
 		return fmt.Sprintf("Submit all %d file(s) in CL %s? Type submit", len(m.rows), m.q.Change)

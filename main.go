@@ -40,8 +40,9 @@ const usage = `p5  ·  Perforce workbench
 
 With no command, open the workspace dashboard. Tab switches views and ? shows
 the active keys. File views follow the current folder; pass PATH to narrow them
-or -a/--all to cover the whole workspace. Use --demo (or --dummy-data) for an
-isolated sample session. --color enables dashboard colors even when NO_COLOR is set.
+or -a/--all to cover the whole workspace. -p/--path is the flag form of PATH.
+Use --demo (or --dummy-data) for an isolated sample session. --color enables
+dashboard colors even when NO_COLOR is set.
 --plain (or --no-tui) prints the initial list. Piped output also uses plain mode.
 Direct file commands use the live p4 CLI and accept its native options.
 Delete and revert ask for confirmation. Pass -y to run them unattended.

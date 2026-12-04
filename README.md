@@ -29,7 +29,7 @@ Run `p5 update` to install the latest stable GitHub release for Linux amd64 or a
 4. From the changelist's file list, press `s` to submit the entire change. For the default changelist, p5 submits the files under the current scope and also prompts for a description. A numbered changelist is submitted as a whole even when the review is narrowed to the current folder; p5 says so in the confirmation.
 5. Open **History** with `4` and press Enter on a submission that touched the current folder to see its description, affected files and available diffs.
 
-Use `p5 status src/auth` (or `p5 changes -m 50 src/auth`) to point a command at another folder, and `p5 changes -a` to cover the whole workspace. Working-file labels are shown relative to the folder you ran the command from.
+Use `p5 status src/auth` (or `p5 changes -m 50 src/auth`) to point a command at another folder, and `p5 changes -a` to cover the whole workspace. `-p PATH`/`--path PATH` is the flag form; `-m LIMIT` is a count, so a lone positional on `changes` is always a path. Working-file labels are shown relative to the folder you ran the command from.
 
 `p5 ws` opens the workspace selector. Press Enter or Space to save the highlighted workspace as your Perforce default with `p4 set P4CLIENT=<name>`. An exported `P4CLIENT` or directory-specific `P4CONFIG` can override that default. Filter by name, root, host or description with `/`. Use `p5 ws -u alice` (also `--user alice`) to list another user’s clients, or `p5 ws --no-tui` for a table with roots, hosts and last access dates.
 
@@ -59,6 +59,7 @@ p5 change                # pending changelists that touch the current folder
 p5 submit -c 12345        # open that changelist for review
 p5 changes -m 50         # latest 50 submitted changes under the current folder
 p5 changes -a            # latest submitted changes across the workspace
+p5 changes --path src/auth  # path flag form
 p5 status src/auth       # opened files under src/auth
 p5 ws --plain            # print workspace rows for a script
 ```

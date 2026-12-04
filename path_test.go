@@ -217,6 +217,94 @@ func TestDirectPathDefaults(t *testing.T) {
 	}
 }
 
+func TestDemoAllKeepsRootRelativeLabels(t *testing.T) {
+	root := t.TempDir()
+	docs := filepath.Join(root, "docs")
+	if err := os.Mkdir(docs, 0755); err != nil {
+		t.Fatal(err)
+	}
+	chdir(t, docs)
+
+	all, err := newPathScope("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDemo()
+	d.path = &all
+	rows, err := d.List(context.Background(), query{Page: opened, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]bool{}
+	for _, row := range rows {
+		labels[row.Label] = true
+	}
+	if !labels["docs/build.md"] || labels["build.md"] {
+		t.Fatalf("--all labels should be workspace-relative: %+v", labels)
+	}
+
+	if _, err := d.List(context.Background(), query{Page: workspaces, Limit: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if d.label != "" {
+		t.Fatalf("workspaces view kept stale path label %q", d.label)
+	}
+}
+
+func TestLiveScopeThroughSymlink(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	docs := filepath.Join(ws, "docs")
+	if err := os.MkdirAll(docs, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "ws-link")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	chdir(t, filepath.Join(link, "docs"))
+
+	info := record{"clientName": "client", "clientRoot": ws}
+	scope, err := newPathScope("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &live{path: &scope}
+	got, err := l.scopeFor(info)
+	if err != nil {
+		t.Fatalf("symlinked cwd rejected: %v", err)
+	}
+	if label := l.scopeLabel(info, got); label != "docs" {
+		t.Fatalf("symlinked label: %q", label)
+	}
+	rec := record{"clientFile": "//client/docs/a.go", "depotFile": "//depot/docs/a.go"}
+	if path := localPath(ws, "client", got, rec, rec.str("depotFile")); path != "a.go" {
+		t.Fatalf("symlinked file path: %q", path)
+	}
+}
+
+func TestSubmitQuestionUnderAll(t *testing.T) {
+	m := &model{mode: "submit", path: "all", q: query{Page: opened, Change: "123"}, rows: []entry{{ID: "//depot/a"}, {ID: "//depot/b"}}}
+	if got := m.question(); got != "Submit all 2 file(s) in CL 123? Type submit" {
+		t.Fatalf("unexpected --all submit prompt: %q", got)
+	}
+	m.q.Change = "default"
+	if got := m.question(); got != "Submit all 2 file(s) in CL default? Type submit" {
+		t.Fatalf("unexpected --all default prompt: %q", got)
+	}
+}
+
+func TestReplacePathOnlyRewritesHeaders(t *testing.T) {
+	body := "==== //depot/a.go#1 (text) ====\n--- //depot/a.go\n+++ //depot/a.go\n+//depot/a.go is mentioned in the file\n"
+	got := replacePath(body, entry{ID: "//depot/a.go", Label: "a.go"})
+	if strings.Contains(got, "==== //depot/a.go") || !strings.Contains(got, "==== a.go#1") {
+		t.Fatalf("diff header not rewritten: %q", got)
+	}
+	if !strings.Contains(got, "+//depot/a.go is mentioned in the file") {
+		t.Fatalf("file content was rewritten: %q", got)
+	}
+}
+
 func TestLiveScopePaths(t *testing.T) {
 	root := t.TempDir()
 	ws := filepath.Join(root, "ws")

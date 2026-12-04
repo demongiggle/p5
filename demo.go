@@ -49,7 +49,10 @@ func (d *demo) List(ctx context.Context, q query) ([]entry, error) {
 	s := d.spaces[d.current]
 	scope := d.pathScope()
 	prefix := d.filterPrefix(scope)
-	display := d.matchSuffix(scope.cwd)
+	display := ""
+	if prefix != "" {
+		display = d.matchSuffix(scope.cwd)
+	}
 	d.label = d.labelFor(scope, display)
 	switch q.Page {
 	case opened:
@@ -99,6 +102,7 @@ func (d *demo) List(ctx context.Context, q query) ([]entry, error) {
 		}
 		return rows, nil
 	default:
+		d.label = ""
 		list, err := d.workspaces(ctx, "")
 		return list.entries(), err
 	}
