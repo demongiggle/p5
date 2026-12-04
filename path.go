@@ -102,7 +102,8 @@ func isOutside(rel string) bool {
 }
 
 // canonical resolves symlinks so logical cwd paths and p4's physical client
-// root compare correctly. Missing paths fall back to their original form.
+// root compare correctly. If the leaf does not exist yet, resolve its parent
+// and rebuild the path so a symlinked ancestor still maps.
 func canonical(path string) string {
 	if path == "" {
 		return ""
@@ -110,7 +111,11 @@ func canonical(path string) string {
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		return real
 	}
-	return path
+	dir := filepath.Dir(path)
+	if dir == path {
+		return path
+	}
+	return filepath.Join(canonical(dir), filepath.Base(path))
 }
 
 // depotPrefix strips the depot/client root from a //... file specification.

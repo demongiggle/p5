@@ -281,6 +281,15 @@ func TestLiveScopeThroughSymlink(t *testing.T) {
 	if path := localPath(ws, "client", got, rec, rec.str("depotFile")); path != "a.go" {
 		t.Fatalf("symlinked file path: %q", path)
 	}
+
+	missing, err := newPathScope(filepath.Join(link, "docs", "missing.txt"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l = &live{path: &missing}
+	if _, err := l.scopeFor(info); err != nil {
+		t.Fatalf("missing leaf under symlinked parent rejected: %v", err)
+	}
 }
 
 func TestSubmitQuestionUnderAll(t *testing.T) {

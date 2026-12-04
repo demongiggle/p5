@@ -355,13 +355,7 @@ func localPath(root, client string, scope pathScope, r record, depot string) str
 		if scope.all && root != "" {
 			base = canonical(root)
 		}
-		target := abs
-		if real, err := filepath.EvalSymlinks(abs); err == nil {
-			target = real
-		} else {
-			target = filepath.Join(canonical(filepath.Dir(abs)), filepath.Base(abs))
-		}
-		if rel, err := filepath.Rel(base, target); err == nil {
+		if rel, err := filepath.Rel(base, canonical(abs)); err == nil {
 			path = rel
 		}
 	}
