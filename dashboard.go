@@ -327,13 +327,16 @@ func (m *model) hints() string {
 	if m.mode != "" {
 		return "Enter accept  •  Esc cancel"
 	}
+	if m.q.Change != "" {
+		return "Enter diff  •  Space mark  •  m move  •  x revert  •  s submit  •  ? keys"
+	}
 	switch m.q.Page {
 	case opened:
 		return "Enter diff  •  Space mark  •  c new  •  m move  •  x revert  •  ? keys"
 	case local:
 		return "Enter preview  •  Space mark  •  o reconcile  •  ? keys"
 	case pending:
-		return "Enter review  •  c new  •  e description  •  ? keys"
+		return "Enter review, then s submit  •  c new  •  e description  •  ? keys"
 	case history:
 		return "Enter inspect  •  / filter  •  ? keys"
 	default:
