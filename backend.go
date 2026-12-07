@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,12 +48,40 @@ type backend interface {
 	Apply(context.Context, action) (string, error)
 }
 type live struct {
+	mu                   sync.Mutex
 	client, active, label string
 	path                  *pathScope
 }
 
-func (l *live) Workspace() string { return l.active }
-func (l *live) Scope() string     { return l.label }
+func (l *live) Workspace() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.active
+}
+func (l *live) Scope() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.label
+}
+
+func (l *live) getClient() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.client
+}
+
+func (l *live) setClient(v string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.client = v
+}
+
+func (l *live) setActiveLabel(active, label string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.active = active
+	l.label = label
+}
 func (l *live) Filelog(ctx context.Context, f entry) (string, error) {
 	body, err := l.preview(ctx, "filelog", "-l", "-m", "100", f.ID)
 	return replacePath(body, f), err
@@ -112,8 +141,8 @@ func (l *live) execute(ctx context.Context, input string, out interface {
 	io.Writer
 	String() string
 }, args ...string) error {
-	if l.client != "" {
-		args = append([]string{"-c", l.client}, args...)
+	if c := l.getClient(); c != "" {
+		args = append([]string{"-c", c}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "p4", args...)
 	cmd.Stdin = strings.NewReader(input)
@@ -190,8 +219,7 @@ func (l *live) one(ctx context.Context, args ...string) (record, error) {
 func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 	if q.Page == workspaces {
 		list, err := l.workspaces(ctx, "")
-		l.active = list.current
-		l.label = ""
+		l.setActiveLabel(list.current, "")
 		return list.entries(), err
 	}
 	info, e := l.one(ctx, "info")
@@ -199,12 +227,11 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 		return nil, e
 	}
 	client, user := info.str("clientName"), info.str("userName")
-	l.active = client
 	scope, e := l.scopeFor(info)
 	if e != nil {
 		return nil, e
 	}
-	l.label = l.scopeLabel(info, scope)
+	l.setActiveLabel(client, l.scopeLabel(info, scope))
 	root := info.str("clientRoot")
 	if root != "" {
 		if abs, err := filepath.Abs(root); err == nil {
@@ -419,7 +446,7 @@ func (l *live) Apply(ctx context.Context, a action) (string, error) {
 		}
 		return "Switched to " + a.Value, nil
 	case "switch":
-		l.client = a.Value
+		l.setClient(a.Value)
 		return "Active for this session: " + a.Value, nil
 	case "new":
 		desc := strings.ReplaceAll(strings.TrimSpace(a.Description), "\n", "\n\t")

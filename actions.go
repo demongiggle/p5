@@ -56,6 +56,7 @@ func (m *model) actionKey(key string, f entry) tea.Cmd {
 		}
 	case "l":
 		if files && f.ID != "" {
+			m.cancelLoad("")
 			m.mode = "filelog"
 			m.busy = true
 			m.title = "File history / " + f.Label
@@ -69,6 +70,7 @@ func (m *model) actionKey(key string, f entry) tea.Cmd {
 	case "m", "x":
 		if m.q.Page == opened && len(m.targets()) > 0 {
 			if key == "m" {
+				m.cancelLoad("")
 				m.busy = true
 				return func() tea.Msg { rows, e := m.b.List(m.ctx, query{Page: pending}); return destinations{rows, e} }
 			}
@@ -174,6 +176,7 @@ func (m *model) promptKey(key tea.KeyMsg) tea.Cmd {
 }
 
 func (m *model) apply(a action) tea.Cmd {
+	m.cancelLoad("")
 	m.busy = true
 	m.mode = ""
 	m.notice = ""

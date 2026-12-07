@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,7 +18,17 @@ type result struct {
 	body, notice               string
 	detail, refresh, submitted bool
 	err                        error
+	q                          query
+	loadID                     int
 }
+
+type cached struct {
+	rows                       []entry
+	workspace, path            string
+}
+
+type tickMsg struct{ id int }
+
 type model struct {
 	ctx                                            context.Context
 	b                                              backend
@@ -33,26 +45,81 @@ type model struct {
 	choice                                         int
 	side                                           bool
 	busy, ignore                                   bool
+	loading                                        bool
+	loadID                                         int
+	loadStart                                      time.Time
+	loadQuery                                      query
+	loadCancel                                     context.CancelFunc
+	cache                                          map[query]cached
 	input                                          textinput.Model
 	marks                                          map[string]bool
 }
 
 func dashboard(ctx context.Context, b backend, q query, sample bool) error {
-	m := &model{ctx: ctx, b: b, q: q, sample: sample, width: 80, height: 24, input: textinput.New(), marks: map[string]bool{}}
+	m := &model{ctx: ctx, b: b, q: q, sample: sample, width: 80, height: 24, input: textinput.New(), marks: map[string]bool{}, cache: map[query]cached{}}
 	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx)).Run()
 	return err
 }
-func (m *model) Init() tea.Cmd { return m.load() }
+func (m *model) Init() tea.Cmd { return m.startLoad() }
 func (m *model) load() tea.Cmd {
-	m.busy = true
+	if m.loadCancel != nil {
+		m.loadCancel()
+		m.loadCancel = nil
+	}
+	if m.cache == nil {
+		m.cache = map[query]cached{}
+	}
+	m.loading = true
 	m.failed = false
 	m.marks = map[string]bool{}
-	m.rows = nil
+	m.loadID++
+	id := m.loadID
 	q := m.q
+	m.loadQuery = q
+	m.loadStart = time.Now()
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.loadCancel = cancel
 	return func() tea.Msg {
-		rows, e := m.b.List(m.ctx, q)
-		return result{rows: rows, workspace: m.b.Workspace(), path: scopeLabel(m.b), err: e}
+		rows, e := m.b.List(ctx, q)
+		if ctx.Err() != nil {
+			return result{q: q, loadID: id, err: ctx.Err()}
+		}
+		return result{rows: rows, workspace: m.b.Workspace(), path: scopeLabel(m.b), err: e, q: q, loadID: id}
 	}
+}
+
+func (m *model) startLoad() tea.Cmd {
+	fetch := m.load()
+	id := m.loadID
+	return tea.Batch(fetch, m.tickCmd(id))
+}
+
+func (m *model) tickCmd(id int) tea.Cmd {
+	return tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{id} })
+}
+
+func (m *model) cancelLoad(notice string) {
+	if m.loadCancel != nil {
+		m.loadCancel()
+		m.loadCancel = nil
+	}
+	m.loading = false
+	if notice != "" {
+		m.noticeError = false
+		m.notice = notice
+	}
+}
+
+func (m *model) progressLine() string {
+	elapsed := int(time.Since(m.loadStart).Seconds())
+	scope := m.path
+	if scope == "" {
+		scope = "current folder"
+	}
+	if m.loadQuery.Page == local {
+		return fmt.Sprintf("Scanning for local changes under %s… (%ds) · Esc to cancel", line(scope), elapsed)
+	}
+	return fmt.Sprintf("Loading %s… (%ds) · Esc to cancel", sections[m.loadQuery.Page], elapsed)
 }
 
 // scopeLabel is optional so small test backends only need the core interface.
@@ -65,6 +132,7 @@ func scopeLabel(b backend) string {
 	return ""
 }
 func (m *model) inspect(f entry) tea.Cmd {
+	m.cancelLoad("")
 	m.busy = true
 	m.mode = "detail"
 	m.title = f.Label
@@ -105,7 +173,16 @@ func (m *model) page(q query) tea.Cmd {
 	m.filter = ""
 	m.mode = ""
 	m.notice = ""
-	return m.load()
+	m.noticeError = false
+	if c, ok := m.cache[q]; ok {
+		m.rows = c.rows
+		m.workspace = c.workspace
+		m.path = c.path
+		m.pos = min(m.pos, max(0, len(m.visible())-1))
+	} else {
+		m.rows = nil
+	}
+	return m.startLoad()
 }
 func (m *model) step(key string) int {
 	switch key {
@@ -149,39 +226,67 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.choice = 0
 		m.mode = "picker"
 		return m, nil
+	case tickMsg:
+		if m.loading && v.id == m.loadID {
+			return m, m.tickCmd(v.id)
+		}
+		return m, nil
 	case result:
-		m.busy = false
-		if v.err != nil {
-			m.setError(v.err.Error())
-			m.failed = !v.detail && !v.refresh
-			if v.refresh {
-				return m, m.load()
+		if v.detail || v.refresh {
+			m.busy = false
+			if v.err != nil {
+				m.setError(v.err.Error())
+				m.failed = !v.detail && !v.refresh
+				if v.refresh {
+					return m, m.startLoad()
+				}
+				if v.detail {
+					m.mode = ""
+				}
+				return m, nil
 			}
 			if v.detail {
-				m.mode = ""
+				m.body = v.body
+				m.rendered = m.formatDetail()
+				return m, nil
 			}
+			if v.refresh {
+				if v.submitted {
+					m.q.Page = pending
+					m.q.Change = ""
+					m.pos = 0
+					m.filter = ""
+					m.rows = nil
+				}
+				m.noticeError = false
+				m.notice = line(v.notice)
+				m.cache = map[query]cached{}
+				return m, m.startLoad()
+			}
+		}
+		if !m.loading || v.loadID != m.loadID {
 			return m, nil
 		}
-		if v.detail {
-			m.body = v.body
-			m.rendered = m.formatDetail()
+		if v.err != nil {
+			if errors.Is(v.err, context.Canceled) || errors.Is(v.err, context.DeadlineExceeded) {
+				return m, nil
+			}
+			m.loading = false
+			m.loadCancel = nil
+			m.setError(v.err.Error())
+			m.failed = len(m.rows) == 0
 			return m, nil
 		}
-		if v.refresh {
-			if v.submitted {
-				m.q.Page = pending
-				m.q.Change = ""
-				m.pos = 0
-				m.filter = ""
-			}
-			m.noticeError = false
-			m.notice = line(v.notice)
-			return m, m.load()
-		}
+		m.loading = false
+		m.loadCancel = nil
 		m.workspace = v.workspace
 		m.path = v.path
 		m.rows = v.rows
 		m.pos = min(m.pos, max(0, len(m.visible())-1))
+		if m.cache == nil {
+			m.cache = map[query]cached{}
+		}
+		m.cache[v.q] = cached{rows: v.rows, workspace: v.workspace, path: v.path}
 		return m, nil
 	case tea.KeyMsg:
 		key := v.String()
@@ -245,6 +350,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode != "" {
 			return m, m.promptKey(v)
 		}
+		if m.loading && key == "esc" {
+			wasEmpty := len(m.rows) == 0
+			m.cancelLoad("Scan cancelled – press r to retry")
+			if wasEmpty {
+				m.failed = true
+			}
+			return m, nil
+		}
 		rows := m.visible()
 		var f entry
 		if m.pos < len(rows) {
@@ -282,7 +395,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.offset = 0
 		case "r":
 			m.notice = ""
-			return m, m.load()
+			m.noticeError = false
+			return m, m.startLoad()
 		case "enter":
 			if f.ID == "" {
 				return m, nil
@@ -377,6 +491,9 @@ func (m *model) View() string {
 	if len(m.marks) > 0 {
 		head += fmt.Sprintf("   ·   %d marked", len(m.marks))
 	}
+	if m.loading {
+		head += "   ·   refreshing…"
+	}
 	var content []string
 	switch {
 	case m.busy:
@@ -448,6 +565,10 @@ func (m *model) View() string {
 			}
 		}
 	default:
+		if m.loading && len(rows) == 0 && m.filter == "" {
+			content = []string{amber.Render(m.progressLine()), "Gathering results… tabs still work."}
+			break
+		}
 		start := max(0, m.pos-m.room()+1)
 		for i := start; i < min(len(rows), start+m.room()); i++ {
 			f := rows[i]
@@ -475,7 +596,9 @@ func (m *model) View() string {
 	if m.mode == "filter" {
 		lines = append(lines, clip(m.input.View()))
 	} else {
-		if m.failed && m.mode == "" {
+		if m.loading {
+			lines = append(lines, clip(amber.Render(m.progressLine())))
+		} else if m.failed && m.mode == "" {
 			lines = append(lines, "r retry   ·   5 workspaces   ·   q quit")
 		} else {
 			style := green
