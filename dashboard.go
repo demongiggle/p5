@@ -20,11 +20,12 @@ type result struct {
 	err                        error
 	q                          query
 	loadID                     int
+	opID                       int
 }
 
 type cached struct {
-	rows                       []entry
-	workspace, path            string
+	rows            []entry
+	workspace, path string
 }
 
 type tickMsg struct{ id int }
@@ -50,6 +51,8 @@ type model struct {
 	loadStart                                      time.Time
 	loadQuery                                      query
 	loadCancel                                     context.CancelFunc
+	opCancel                                       context.CancelFunc
+	opID                                           int
 	cache                                          map[query]cached
 	input                                          textinput.Model
 	marks                                          map[string]bool
@@ -131,8 +134,50 @@ func scopeLabel(b backend) string {
 	}
 	return ""
 }
+
+// startOp begins a cancellable detail/filelog load. The context lets Esc
+// abandon a slow or hung backend call instead of trapping the user on
+// "Working…" (only q/Ctrl+C escaped before); opID tags the result so a late
+// reply from a cancelled or superseded load is dropped rather than
+// reopening the detail view.
+func (m *model) startOp() (context.Context, int) {
+	if m.opCancel != nil {
+		m.opCancel()
+	}
+	parent := m.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	m.opCancel = cancel
+	m.opID++
+	return ctx, m.opID
+}
+
+func (m *model) cancelOp(notice string) {
+	if m.opCancel != nil {
+		m.opCancel()
+		m.opCancel = nil
+	}
+	m.opID++
+	m.busy = false
+	m.mode = ""
+	if notice != "" {
+		m.noticeError = false
+		m.notice = notice
+	}
+}
+
+func (m *model) finishOp(id int) {
+	if id != 0 && id == m.opID && m.opCancel != nil {
+		m.opCancel()
+		m.opCancel = nil
+	}
+}
+
 func (m *model) inspect(f entry) tea.Cmd {
 	m.cancelLoad("")
+	ctx, id := m.startOp()
 	m.busy = true
 	m.mode = "detail"
 	m.title = f.Label
@@ -141,8 +186,8 @@ func (m *model) inspect(f entry) tea.Cmd {
 	m.body = ""
 	page, ignore := m.q.Page, m.ignore
 	return func() tea.Msg {
-		body, e := m.b.Detail(m.ctx, page, f, ignore)
-		return result{detail: true, body: body, err: e}
+		body, e := m.b.Detail(ctx, page, f, ignore)
+		return result{detail: true, body: body, err: e, opID: id}
 	}
 }
 func (m *model) visible() []entry {
@@ -232,6 +277,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case result:
+		if v.detail && v.opID != 0 && v.opID != m.opID {
+			// Cancelled or superseded load: drop it without touching
+			// the current view (a newer load may still be running).
+			return m, nil
+		}
+		m.finishOp(v.opID)
 		if v.detail || v.refresh {
 			m.busy = false
 			if v.err != nil {
@@ -296,6 +347,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy {
 			if key == "q" {
 				return m, tea.Quit
+			}
+			if key == "esc" && m.opCancel != nil {
+				notice := "Preview cancelled – press Enter to retry"
+				if m.mode == "filelog" {
+					notice = "History cancelled – press l to retry"
+				}
+				m.cancelOp(notice)
+				return m, nil
 			}
 			return m, nil
 		}
@@ -426,6 +485,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 func (m *model) hints() string {
+	if m.busy && m.opCancel != nil {
+		return "Loading…  •  Esc cancel  •  q quit"
+	}
 	switch m.mode {
 	case "filelog":
 		return "↑↓ scroll  •  PgUp/PgDn page  •  Esc back"
@@ -497,7 +559,11 @@ func (m *model) View() string {
 	var content []string
 	switch {
 	case m.busy:
-		content = []string{amber.Render("Working…")}
+		if m.opCancel != nil {
+			content = []string{amber.Render("Working…  ·  Esc to cancel")}
+		} else {
+			content = []string{amber.Render("Working…")}
+		}
 	case m.mode == "picker":
 		head = fmt.Sprintf("Move %d file(s) to changelist", len(m.targets()))
 		start := max(0, m.choice-m.room()+1)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -54,6 +55,74 @@ func TestRevertRequiresExactConfirmation(t *testing.T) {
 		t.Fatal("cancel failed")
 	}
 }
+
+// blockingBackend hangs in Detail until its context is cancelled, standing
+// in for a slow or stuck `p4 diff` behind Enter in the Opened view.
+type blockingBackend struct{ rows []entry }
+
+func (b *blockingBackend) workspaces(context.Context, string) (workspaceList, error) {
+	return workspaceList{}, nil
+}
+func (b *blockingBackend) Workspace() string { return "test" }
+func (b *blockingBackend) Filelog(context.Context, entry) (string, error) {
+	return "", nil
+}
+func (b *blockingBackend) List(context.Context, query) ([]entry, error) { return b.rows, nil }
+func (b *blockingBackend) Detail(ctx context.Context, _ section, _ entry, _ bool) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+func (b *blockingBackend) Apply(context.Context, action) (string, error) { return "", nil }
+
+func openedModel(b backend) *model {
+	return &model{ctx: context.Background(), b: b, q: query{Page: opened, Limit: 100}, input: textinput.New(), width: 80, height: 24, marks: map[string]bool{}}
+}
+
+func TestEnterOpenedShowsDiffAndEscReturns(t *testing.T) {
+	m := openedModel(newDemo())
+	m.Update(m.load()())
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || !m.busy || m.mode != "detail" {
+		t.Fatalf("Enter opened no detail load: cmd=%v busy=%v mode=%q", cmd != nil, m.busy, m.mode)
+	}
+	m.Update(cmd())
+	if m.busy || m.mode != "detail" || !strings.Contains(m.body, "+ app.Run()") {
+		t.Fatalf("detail did not load: busy=%v mode=%q body=%q", m.busy, m.mode, m.body)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != "" {
+		t.Fatalf("Esc did not leave detail: mode=%q", m.mode)
+	}
+}
+
+func TestEnterOpenedDiffCanBeCancelled(t *testing.T) {
+	b := &blockingBackend{rows: []entry{{ID: "//depot/a.txt", Label: "a.txt", Kind: "edit"}}}
+	m := openedModel(b)
+	m.Update(m.load()())
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || !m.busy || m.mode != "detail" {
+		t.Fatalf("Enter opened no detail load: cmd=%v busy=%v mode=%q", cmd != nil, m.busy, m.mode)
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.busy || m.mode != "" {
+		t.Fatalf("Esc did not cancel hung detail: busy=%v mode=%q", m.busy, m.mode)
+	}
+	if m.noticeError || !strings.Contains(m.notice, "cancelled") {
+		t.Fatalf("cancel notice = %q (error=%v)", m.notice, m.noticeError)
+	}
+	select {
+	case msg := <-done:
+		m.Update(msg)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Detail did not stop after Esc cancelled it")
+	}
+	if m.busy || m.mode != "" || m.noticeError {
+		t.Fatalf("stale result reopened detail: busy=%v mode=%q notice=%q error=%v", m.busy, m.mode, m.notice, m.noticeError)
+	}
+}
+
 func TestPlainEntryPoints(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

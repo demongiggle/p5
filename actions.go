@@ -57,11 +57,15 @@ func (m *model) actionKey(key string, f entry) tea.Cmd {
 	case "l":
 		if files && f.ID != "" {
 			m.cancelLoad("")
+			ctx, id := m.startOp()
 			m.mode = "filelog"
 			m.busy = true
 			m.title = "File history / " + f.Label
 			m.offset = 0
-			return func() tea.Msg { body, err := m.b.Filelog(m.ctx, f); return result{detail: true, body: body, err: err} }
+			return func() tea.Msg {
+				body, err := m.b.Filelog(ctx, f)
+				return result{detail: true, body: body, err: err, opID: id}
+			}
 		}
 	case "e":
 		if m.q.Page == pending && f.ID != "" && f.ID != "default" {

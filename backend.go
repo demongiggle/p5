@@ -48,7 +48,7 @@ type backend interface {
 	Apply(context.Context, action) (string, error)
 }
 type live struct {
-	mu                   sync.Mutex
+	mu                    sync.Mutex
 	client, active, label string
 	path                  *pathScope
 }
@@ -141,10 +141,20 @@ func (l *live) execute(ctx context.Context, input string, out interface {
 	io.Writer
 	String() string
 }, args ...string) error {
+	// `p4 diff` honors P4DIFF by running an external diff program instead of
+	// the built-in one. Inside the dashboard that program's stdout is captured
+	// and its stdin is a pipe, so a graphical or otherwise interactive diff
+	// tool (meld, vimdiff, ...) opens hidden behind the alt-screen and waits
+	// forever — the preview looks stuck on "Working…". Drop P4DIFF so previews
+	// always use p4's built-in diff; `p5 diff` at a terminal still honors it.
+	builtinDiff := len(args) > 0 && args[0] == "diff"
 	if c := l.getClient(); c != "" {
 		args = append([]string{"-c", c}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "p4", args...)
+	if builtinDiff {
+		cmd.Env = envWithoutP4Diff(os.Environ())
+	}
 	cmd.Stdin = strings.NewReader(input)
 	var stderr bytes.Buffer
 	cmd.Stdout = out
@@ -165,6 +175,17 @@ func (l *live) execute(ctx context.Context, input string, out interface {
 		return errors.New(msg)
 	}
 	return nil
+}
+
+// envWithoutP4Diff removes P4DIFF from an environment slice.
+func envWithoutP4Diff(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, v := range env {
+		if !strings.HasPrefix(v, "P4DIFF=") {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 type record map[string]any
