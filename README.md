@@ -61,6 +61,7 @@ p5 changes -m 50         # latest 50 submitted changes under the current folder
 p5 changes -a            # latest submitted changes across the workspace
 p5 changes --path src/auth  # path flag form
 p5 status src/auth       # opened files under src/auth
+p5 pull                  # sync this folder to latest, choosing changes to keep
 p5 ws --plain            # print workspace rows for a script
 ```
 
@@ -81,6 +82,10 @@ p5 revert -a src/main.go
 p5 sync -n               # preview a recursive sync from this folder
 p5 sync src/auth         # sync that directory recursively
 ```
+
+## Sync a folder to latest with `p5 pull`
+
+Run `p5 pull` in a folder to sync that folder recursively to the depot head while choosing what happens to local changes. It scans opened files plus unopened-but-modified, added and deleted files under the current folder and shows them as a checklist with every row checked. Checked rows are discarded back to latest (opened files are reverted, local files are removed) and unchecked rows are kept; kept unopened files are opened with `p4 reconcile` into the default changelist so they survive. After applying, the folder is synced to latest. Kept opened files are skipped by sync, per Perforce semantics, and may need `p4 resolve` if head moved; `p5 pull` never resolves automatically. Press Enter and type `sync` to confirm. `p5 pull --plain` prints the scan list without changing anything, and `--demo` works as with the other dashboard commands.
 
 ## Development
 

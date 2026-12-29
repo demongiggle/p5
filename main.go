@@ -35,6 +35,7 @@ const usage = `p5  ·  Perforce workbench
   p5 filelog FILE                   Print revision history
   p5 add|edit|delete|revert FILE... Open or revert specific files
   p5 sync [-n] [path...]            Sync files, or preview with -n
+  p5 pull                           Sync this folder to latest; choose changes to keep
   p5 update                         Install the latest stable p5 release
   p5 --version                      Print the installed version
 
@@ -195,6 +196,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		q.Page = workspaces
 		fs.StringVar(&owner, "u", "", "workspace owner")
 		fs.StringVar(&owner, "user", "", "workspace owner")
+	case "pull":
+		if len(args) != 0 {
+			return errors.New("usage: p5 pull")
+		}
+		q.Page = opened
 	case "diff", "filelog", "edit", "add", "delete", "revert", "sync":
 		if sample {
 			return errors.New("direct file commands require live mode; use p5 --demo to try file actions interactively")
@@ -243,7 +249,33 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		d.path = &scope
 		b = d
 	}
+	if cmd == "pull" {
+		// pull always covers the current folder recursively; a leading -a
+		// consumed above is ignored rather than widening the scope.
+		s, err := newPathScope("", false)
+		if err != nil {
+			return err
+		}
+		scope = s
+		if sample {
+			d := newDemo()
+			d.path = &scope
+			b = d
+		} else {
+			b = &live{path: &scope}
+		}
+	}
 	if plain || table || !term.IsTerminal(os.Stdout.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
+		if cmd == "pull" {
+			rows, err := b.PullScan(ctx)
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", line(r.entry.Kind), line(r.entry.Label), line(pullDisplayGroup(r)), line(r.entry.Note))
+			}
+			return nil
+		}
 		if cmd == "ws" {
 			list, err := b.workspaces(ctx, owner)
 			if err != nil {
@@ -266,6 +298,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			profile = termenv.ANSI
 		}
 		lipgloss.SetColorProfile(profile)
+	}
+	if cmd == "pull" {
+		pm := &pullModel{ctx: ctx, b: b, sample: sample, width: 80, height: 24, input: textinput.New(), checked: map[string]bool{}}
+		_, err := tea.NewProgram(pm, tea.WithAltScreen(), tea.WithContext(ctx)).Run()
+		if err == nil && pm.final != "" {
+			_, err = fmt.Fprintln(out, pm.final)
+		}
+		return err
 	}
 	if cmd == "ws" {
 		s := &selector{ctx: ctx, b: b, owner: owner, sample: sample, width: 80, height: 24, input: textinput.New()}

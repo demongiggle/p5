@@ -73,6 +73,10 @@ func (b *blockingBackend) Detail(ctx context.Context, _ section, _ entry, _ bool
 	return "", ctx.Err()
 }
 func (b *blockingBackend) Apply(context.Context, action) (string, error) { return "", nil }
+func (b *blockingBackend) PullScan(context.Context) ([]pullRow, error)   { return nil, nil }
+func (b *blockingBackend) PullApply(context.Context, []pullRow, []pullRow) (string, error) {
+	return "", nil
+}
 
 func openedModel(b backend) *model {
 	return &model{ctx: context.Background(), b: b, q: query{Page: opened, Limit: 100}, input: textinput.New(), width: 80, height: 24, marks: map[string]bool{}}

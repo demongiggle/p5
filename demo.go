@@ -303,6 +303,61 @@ func (d *demo) Apply(_ context.Context, a action) (string, error) {
 	return "Updated demo workspace", nil
 }
 
+// PullScan merges the demo's opened files and unopened candidates under the
+// current scope, mirroring List(opened) and List(local).
+func (d *demo) PullScan(_ context.Context) ([]pullRow, error) {
+	s := d.spaces[d.current]
+	scope := d.pathScope()
+	prefix := d.filterPrefix(scope)
+	display := ""
+	if prefix != "" {
+		display = d.matchSuffix(scope.cwd)
+	}
+	d.label = d.labelFor(scope, display)
+	var openedRows, localRows []entry
+	for _, v := range s.files {
+		if underPrefix(v.Label, prefix) {
+			openedRows = append(openedRows, trimEntry(v, display))
+		}
+	}
+	for _, v := range s.candidates {
+		if underPrefix(v.Label, prefix) {
+			localRows = append(localRows, trimEntry(v, display))
+		}
+	}
+	return mergePullRows(openedRows, localRows), nil
+}
+
+// PullApply mirrors the live sequence on the in-memory sandbox: kept
+// unopened files move to opened (default changelist), discarded opened
+// files are reverted away, discarded unopened files disappear, and the
+// sync step is a no-op.
+func (d *demo) PullApply(_ context.Context, discard, keep []pullRow) (string, error) {
+	s := d.spaces[d.current]
+	for _, r := range keep {
+		if r.opened {
+			continue
+		}
+		for i, f := range s.candidates {
+			if f.ID != r.entry.ID {
+				continue
+			}
+			f.Group = "default"
+			s.files = append(s.files, f)
+			s.candidates = slices.Delete(s.candidates, i, i+1)
+			break
+		}
+	}
+	for _, r := range discard {
+		if r.opened {
+			s.files = slices.DeleteFunc(s.files, func(f entry) bool { return f.ID == r.entry.ID })
+		} else {
+			s.candidates = slices.DeleteFunc(s.candidates, func(f entry) bool { return f.ID == r.entry.ID })
+		}
+	}
+	return pullApplySummary(discard, keep), nil
+}
+
 func (d *demo) Workspace() string { return d.current }
 func (d *demo) Filelog(_ context.Context, f entry) (string, error) {
 	if f.Kind == "add" {
