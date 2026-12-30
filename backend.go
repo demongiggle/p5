@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,47 @@ const (
 
 var sections = []string{"Opened", "Local", "Pending", "History", "Workspaces"}
 
-type entry struct{ ID, Label, Kind, Group, Note string }
+// entry is one displayed row. unchanged marks an opened file whose
+// workspace content is identical to its depot revision (see List): it is
+// opened in Perforce but not really modified.
+type entry struct {
+	ID, Label, Kind, Group, Note string
+	unchanged                    bool
+}
+
+// displayNote is the note column for a row: the file type, plus
+// "unchanged" for opened-but-identical files.
+func displayNote(f entry) string {
+	if !f.unchanged {
+		return f.Note
+	}
+	if f.Note == "" {
+		return "unchanged"
+	}
+	return f.Note + " · unchanged"
+}
+
+func countUnchanged(rows []entry) int {
+	n := 0
+	for _, f := range rows {
+		if f.unchanged {
+			n++
+		}
+	}
+	return n
+}
+
+// flagUnchanged marks rows that p4 diff -sr reported as identical to the
+// depot. Only edit/integrate rows can be identical; add and delete actions
+// are changes by definition, whatever the workspace file holds.
+func flagUnchanged(rows []entry, same map[string]bool) {
+	for i := range rows {
+		if (rows[i].Kind == "edit" || rows[i].Kind == "integrate") && same[rows[i].ID] {
+			rows[i].unchanged = true
+		}
+	}
+}
+
 type query struct {
 	Page   section
 	Change string
@@ -149,7 +190,10 @@ func (l *live) execute(ctx context.Context, input string, out interface {
 	// tool (meld, vimdiff, ...) opens hidden behind the alt-screen and waits
 	// forever — the preview looks stuck on "Working…". Drop P4DIFF so previews
 	// always use p4's built-in diff; `p5 diff` at a terminal still honors it.
-	builtinDiff := len(args) > 0 && args[0] == "diff"
+	// records() prepends -ztag/-Mj, so diff is not necessarily args[0].
+	// Stripping P4DIFF for a non-diff command that merely mentions a file
+	// named "diff" is harmless: only diff consults it.
+	builtinDiff := slices.Contains(args, "diff")
 	if c := l.getClient(); c != "" {
 		args = append([]string{"-c", c}, args...)
 	}
@@ -275,7 +319,8 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 	case history:
 		args = []string{"changes", "-s", "submitted", "-l", "-m", strconv.Itoa(q.Limit)}
 	}
-	if spec := l.pathSpec(client, scope, q.Page); spec != "" {
+	spec := l.pathSpec(client, scope, q.Page)
+	if spec != "" {
 		args = append(args, spec)
 	}
 	rs, e := l.records(ctx, args...)
@@ -295,14 +340,14 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 				continue
 			}
 			path := localPath(root, client, scope, r, id)
-			item = entry{id, path, r.str("action"), r.str("change"), r.str("type")}
+			item = entry{id, path, r.str("action"), r.str("change"), r.str("type"), false}
 		case pending, history:
 			id := r.str("change")
 			if id == "" {
 				continue
 			}
 			ts, _ := strconv.ParseInt(r.str("time"), 10, 64)
-			item = entry{id, strings.TrimSpace(r.str("desc")), "CL " + id, time.Unix(ts, 0).Format("2006-01-02"), r.str("user")}
+			item = entry{id, strings.TrimSpace(r.str("desc")), "CL " + id, time.Unix(ts, 0).Format("2006-01-02"), r.str("user"), false}
 		}
 		rows = append(rows, item)
 	}
@@ -314,7 +359,33 @@ func (l *live) List(ctx context.Context, q query) ([]entry, error) {
 			return rows[i].Label < rows[j].Label
 		})
 	}
+	if q.Page == opened && len(rows) > 0 {
+		l.markUnchanged(ctx, rows, spec)
+	}
 	return rows, nil
+}
+
+// markUnchanged flags opened rows identical to their depot revision, as
+// reported by `p4 diff -sr`, so the Opened view shows which opened files
+// are really modified. The spec matches the opened query ("" means the
+// whole client); a changelist-filtered list intersects by file ID. If the
+// check fails, rows stay unflagged rather than losing the opened list.
+func (l *live) markUnchanged(ctx context.Context, rows []entry, spec string) {
+	args := []string{"diff", "-sr"}
+	if spec != "" {
+		args = append(args, spec)
+	}
+	rs, err := l.records(ctx, args...)
+	if err != nil {
+		return
+	}
+	same := map[string]bool{}
+	for _, r := range rs {
+		if id := r.str("depotFile"); id != "" {
+			same[id] = true
+		}
+	}
+	flagUnchanged(rows, same)
 }
 
 func (l *live) scopeFor(info record) (pathScope, error) {
@@ -451,6 +522,12 @@ func (l *live) Detail(ctx context.Context, page section, f entry, ignore bool) (
 		return prefix + strings.ReplaceAll(strings.TrimSuffix(body, "\n"), "\n", "\n"+prefix), nil
 	default:
 		body, err := l.preview(ctx, "diff", "-f", diff, f.ID)
+		if err == nil && strings.TrimSpace(body) == "" {
+			if ignore {
+				return "(no changes ignoring whitespace)", nil
+			}
+			return "(no changes — identical to the depot revision)", nil
+		}
 		return replacePath(body, f), err
 	}
 }

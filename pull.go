@@ -255,7 +255,7 @@ func (m *pullModel) visible() []pullRow {
 	needle := strings.ToLower(m.filter)
 	for _, r := range m.rows {
 		e := r.entry
-		haystack := strings.Join([]string{e.ID, e.Kind, e.Label, pullDisplayGroup(r), e.Note}, " ")
+		haystack := strings.Join([]string{e.ID, e.Kind, e.Label, pullDisplayGroup(r), displayNote(e)}, " ")
 		if strings.Contains(strings.ToLower(haystack), needle) {
 			out = append(out, r)
 		}

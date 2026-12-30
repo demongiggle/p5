@@ -272,7 +272,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 				return err
 			}
 			for _, r := range rows {
-				fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", line(r.entry.Kind), line(r.entry.Label), line(pullDisplayGroup(r)), line(r.entry.Note))
+				fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", line(r.entry.Kind), line(r.entry.Label), line(pullDisplayGroup(r)), line(displayNote(r.entry)))
 			}
 			return nil
 		}
@@ -288,7 +288,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		for _, f := range rows {
-			fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", line(f.Kind), line(f.Label), line(f.Group), line(f.Note))
+			fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", line(f.Kind), line(f.Label), line(f.Group), line(displayNote(f)))
 		}
 		return nil
 	}

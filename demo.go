@@ -27,7 +27,7 @@ func newDemo() *demo {
 	for _, name := range []string{"atlas-main", "atlas-release"} {
 		s := &sandbox{patches: map[string]string{}, logFiles: map[string][]string{}}
 		d.spaces[name] = s
-		s.log = []entry{{"102", "Keep the last successful build", "CL 102", "2026-03-24", "mei"}, {"101", "Document release checks", "CL 101", "2026-03-23", "sam"}}
+		s.log = []entry{{"102", "Keep the last successful build", "CL 102", "2026-03-24", "mei", false}, {"101", "Document release checks", "CL 101", "2026-03-23", "sam", false}}
 		s.patches["102"] = "@@ -8,2 +8,2 @@\n-keep = 1\n+keep = 3"
 		s.patches["101"] = "Affected files\n  docs/release.md (add)\n\n+Run the smoke tests before tagging."
 		s.logFiles["102"] = []string{"cmd/atlas/main.go", "config/release.toml"}
@@ -35,9 +35,9 @@ func newDemo() *demo {
 		if name == "atlas-release" {
 			continue
 		}
-		s.files = []entry{{"cmd/atlas/main.go", "cmd/atlas/main.go", "edit", "default", "text"}, {"docs/build.md", "docs/build.md", "add", "default", "text"}, {"config/release.toml", "config/release.toml", "edit", "103", "text"}}
-		s.candidates = []entry{{"scripts/check.sh", "scripts/check.sh", "add", "", "text"}}
-		s.changes = []entry{{"103", "Raise the release timeout", "CL 103", "", "you"}}
+		s.files = []entry{{"cmd/atlas/main.go", "cmd/atlas/main.go", "edit", "default", "text", false}, {"docs/build.md", "docs/build.md", "add", "default", "text", false}, {"config/release.toml", "config/release.toml", "edit", "103", "text", false}}
+		s.candidates = []entry{{"scripts/check.sh", "scripts/check.sh", "add", "", "text", false}}
+		s.changes = []entry{{"103", "Raise the release timeout", "CL 103", "", "you", false}}
 		s.patches["cmd/atlas/main.go"] = "@@ -12,3 +12,4 @@ func main() {\n cfg := load()\n- start(cfg)\n+ app := newApp(cfg)\n+ app.Run()\n }"
 		s.patches["docs/build.md"] = "+# Building Atlas\n+\n+Run go build ./cmd/atlas."
 		s.patches["config/release.toml"] = "@@ -2 +2 @@\n-timeout = 10\n+timeout = 30"
@@ -239,7 +239,7 @@ func (d *demo) Apply(_ context.Context, a action) (string, error) {
 		if a.Verb == "new" {
 			id = strconv.Itoa(d.serial)
 			d.serial++
-			s.changes = append(s.changes, entry{id, a.Description, "CL " + id, "", "you"})
+			s.changes = append(s.changes, entry{id, a.Description, "CL " + id, "", "you", false})
 		} else if id != "default" && !slices.ContainsFunc(s.changes, func(f entry) bool { return f.ID == id }) {
 			return "", fmt.Errorf("unknown pending change %s", id)
 		}
@@ -291,7 +291,7 @@ func (d *demo) Apply(_ context.Context, a action) (string, error) {
 		}
 		s.patches[id] = strings.Join(parts, "\n\n")
 		s.logFiles[id] = paths
-		s.log = append([]entry{{id, title, "CL " + id, "today", "you"}}, s.log...)
+		s.log = append([]entry{{id, title, "CL " + id, "today", "you", false}}, s.log...)
 		s.files = slices.DeleteFunc(s.files, func(f entry) bool { return slices.Contains(submitted, f.ID) })
 		if a.Value != "default" {
 			s.changes = slices.DeleteFunc(s.changes, func(f entry) bool { return f.ID == a.Value })

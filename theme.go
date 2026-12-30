@@ -50,13 +50,17 @@ func renderEntry(f entry, selected, marked bool) string {
 	if marked {
 		mark = green.Bold(true).Render("✓")
 	}
-	kind := kindStyle(f.Kind).Bold(true).Render(fmt.Sprintf("%-9s", line(f.Kind)))
+	kindStyleFor := kindStyle(f.Kind)
+	if f.unchanged {
+		kindStyleFor = muted
+	}
+	kind := kindStyleFor.Bold(true).Render(fmt.Sprintf("%-9s", line(f.Kind)))
 	s := cursor + mark + " " + kind + " " + label
 	if f.Group != "" {
 		s += "   " + violet.Render(line(f.Group))
 	}
-	if f.Note != "" {
-		s += "   " + muted.Render(line(f.Note))
+	if note := displayNote(f); note != "" {
+		s += "   " + muted.Render(line(note))
 	}
 	return s
 }

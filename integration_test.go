@@ -256,6 +256,31 @@ func TestPerforceWorkflow(t *testing.T) {
 		t.Fatal("kept unopened edit was not opened for edit")
 	}
 
+	// Opened but untouched: List flags it unchanged, really-modified rows
+	// stay unflagged, and its preview says so instead of showing nothing.
+	run("", "edit", "pull-clean.txt")
+	var cleanRow entry
+	for _, r := range list(opened, "") {
+		switch r.Label {
+		case "pull-clean.txt":
+			cleanRow = r
+			if !r.unchanged {
+				t.Fatalf("untouched opened file not flagged unchanged: %+v", r)
+			}
+		case "pull-keep-opened.txt":
+			if r.unchanged {
+				t.Fatalf("modified opened file flagged unchanged: %+v", r)
+			}
+		}
+	}
+	if cleanRow.ID == "" {
+		t.Fatal("pull-clean.txt missing from opened list")
+	}
+	if patch, e := l.Detail(ctx, opened, cleanRow, false); e != nil || !strings.Contains(patch, "(no changes") {
+		t.Fatalf("unchanged detail = %q, %v", patch, e)
+	}
+	run("", "revert", "pull-clean.txt")
+
 	run(run("", "client", "-o", "second"), "client", "-i")
 	others, err := l.workspaces(ctx, "another-owner")
 	if err != nil || len(others.clients) != 0 {

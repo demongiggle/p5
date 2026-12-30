@@ -197,7 +197,7 @@ func (m *model) visible() []entry {
 	var out []entry
 	needle := strings.ToLower(m.filter)
 	for _, f := range m.rows {
-		if strings.Contains(strings.ToLower(strings.Join([]string{f.ID, f.Kind, f.Label, f.Group, f.Note}, " ")), needle) {
+		if strings.Contains(strings.ToLower(strings.Join([]string{f.ID, f.Kind, f.Label, f.Group, displayNote(f)}, " ")), needle) {
 			out = append(out, f)
 		}
 	}
@@ -550,6 +550,11 @@ func (m *model) View() string {
 		head += "   /" + line(m.filter)
 	}
 	head += fmt.Sprintf("   ·   %d", len(rows))
+	if m.q.Page == opened {
+		if n := countUnchanged(rows); n > 0 {
+			head += fmt.Sprintf("   ·   %d unchanged", n)
+		}
+	}
 	if len(m.marks) > 0 {
 		head += fmt.Sprintf("   ·   %d marked", len(m.marks))
 	}

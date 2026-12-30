@@ -127,6 +127,25 @@ func TestEnterOpenedDiffCanBeCancelled(t *testing.T) {
 	}
 }
 
+func TestOpenedUnchangedHeadingFilterAndRow(t *testing.T) {
+	b := &blockingBackend{rows: []entry{
+		{ID: "//depot/a.txt", Label: "a.txt", Kind: "edit", Group: "default", Note: "text", unchanged: true},
+		{ID: "//depot/b.txt", Label: "b.txt", Kind: "edit", Group: "default", Note: "text"},
+	}}
+	m := openedModel(b)
+	m.Update(m.load()())
+	if view := m.View(); !strings.Contains(view, "1 unchanged") {
+		t.Fatalf("heading misses unchanged count:\n%s", view)
+	}
+	if row := renderEntry(m.rows[0], false, false); !strings.Contains(row, "unchanged") {
+		t.Fatalf("row does not show unchanged: %q", row)
+	}
+	m.filter = "unchanged"
+	if vis := m.visible(); len(vis) != 1 || vis[0].Label != "a.txt" {
+		t.Fatalf("filter unchanged = %+v", vis)
+	}
+}
+
 func TestPlainEntryPoints(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
